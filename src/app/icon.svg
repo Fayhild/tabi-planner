@@ -1,0 +1,22 @@
+<svg viewBox="0 0 40 40" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    
+    <linearGradient id="headerGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#C53D43" />
+      <stop offset="100%" stop-color="#9E2F34" />
+    </linearGradient>
+  </defs>
+
+  
+  <rect width="40" height="40" rx="10" fill="url(#headerGrad)" />
+
+  
+  <g transform="translate(8, 8) scale(1)" fill="#FFFFFF">
+    <path d="M2.5 3.5C6.5 4.3 12 4.5 12 4.5s5.5-.2 9.5-1v1.8c-3.5.7-7.5.9-9.5.9s-6-.2-9.5-.9V3.5z" />
+    <rect x="3.5" y="6.8" width="17" height="1.8" rx="0.5" />
+    <rect x="4.8" y="9.8" width="14.4" height="1.4" rx="0.4" />
+    <rect x="6.2" y="5.8" width="2" height="15.2" rx="0.5" />
+    <rect x="15.8" y="5.8" width="2" height="15.2" rx="0.5" />
+    <rect x="11.4" y="6.8" width="1.2" height="3" />
+  </g>
+</svg>
