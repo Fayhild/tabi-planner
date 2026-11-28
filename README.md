@@ -1,6 +1,6 @@
 <a id="top"></a>
 
-# 旅プランナー - Tabi Planner
+# [旅プランナー - Tabi Planner](https://fayhild.github.io/tabi-planner/)
 
 > **« Complexifier est simple, simplifier est complexe. »** / **"Making things complex is easy; making them simple is hard."**  
 > Un *second cerveau* géographique et minimaliste pour préparer, vivre et prolonger ses voyages au Japon, loin du surtourisme et de l'*AI slop*.
