@@ -11,6 +11,7 @@
 ![Three.js](https://img.shields.io/badge/Three.js-3D_Scenes-000000?style=flat-square&logo=threedotjs)
 ![Local-First](https://img.shields.io/badge/Storage-IndexedDB_Local--First-C53D43?style=flat-square)
 ![i18n](https://img.shields.io/badge/Langues-FR_%7C_EN_%7C_JP-475569?style=flat-square)
+![License: Non-Commercial](https://img.shields.io/badge/License-Non--Commercial-C53D43?style=flat-square)
 
 🌐 **Langue / Language :** [🇫🇷 Français](#francais) · [🇬🇧 English](#english)
 
@@ -82,9 +83,9 @@ Avec l'arrivée de l'IA, je pensais ne plus jamais avoir à toucher au front-end
 | **`variant-1`** | **Branche de Sakura** *(Calligraphie)* | SVG & CSS | - | **La plus audacieuse.** Une branche de cerisier traverse la page sur toute sa largeur et laisse tomber ses pétales sur le hero, accompagnée d'une calligraphie verticale (*tategaki*). |
 | **`variant-6`** | **Shirahige-jinja** *(Lac Biwa, Shiga)* | 3D (Three.js) | Oui | **Celle dont je suis le plus fier.** Une atmosphère mystérieuse aussi saisissante de jour que de nuit, portée par une grande sobriété visuelle tout en restant légère sous Three.js. |
 | **`variant-7`** | **Passage à niveau - Kamakurakōkō-mae** *(Ligne Enoden)* | 3D (Three.js) | Oui | **La plus complexe et la plus longue à concevoir.** Clin d'œil aux *fumikiri* omniprésents au Japon et dans l'animation (*Slam Dunk*, *5 Centimeters per Second*, *Your Lie in April*). Une densité de détails complexe, sans pour autant faire chuter les performances. |
-| **`variant-5`** | **Pagode Chureito** *(Fujiyoshida, Yamanashi)* | 3D (Three.js) | Oui | **Le panorama iconique face au Mont Fuji.** Le mode nuit est splendide, mais c'est aussi la scène la plus lourde de l'application malgré mes nombreuses passes d'optimisation. |
+| **`variant-5`** | **Pagode Chureito** *(Fujiyoshida, Yamanashi)* | 3D (Three.js) | - | **Le panorama iconique face au Mont Fuji.** Le mode nuit est splendide, mais c'est aussi la scène la plus lourde de l'application malgré mes nombreuses passes d'optimisation. |
 | **`variant-3`** | **Jardin Zen 3D** | 3D (Three.js) | Oui | Transposition en volume et profondeur de l'univers du jardin japonais. |
-| **`variant-4`** | **Rivière Meguro** *(Nakameguro, Tokyo)* | 3D (Three.js) | - | **La plus difficile à reproduire.** Un peu déçu du rendu final par rapport à l'ambiance réelle des cerisiers surplombant le canal, mais je tenais à l'inclure malgré tout. |
+| **`variant-4`** | **Rivière Meguro** *(Nakameguro, Tokyo)* | 3D (Three.js) | Oui | **La plus difficile à reproduire.** Un peu déçu du rendu final par rapport à l'ambiance réelle des cerisiers surplombant le canal, mais je tenais à l'inclure malgré tout. |
 
 #### Aperçus 3D vs Photos d'inspiration
 
@@ -205,9 +206,9 @@ With the rise of AI, I thought I would never have to touch front-end work again,
 | **`variant-1`** | **Sakura Branch** *(Calligraphy)* | SVG & CSS | - | **The boldest layout.** A cherry blossom branch stretches across the entire viewport and sheds petals over the hero, paired with vertical calligraphy (*tategaki*). |
 | **`variant-6`** | **Shirahige-jinja** *(Lake Biwa, Shiga)* | 3D (Three.js) | Yes | **The one I am proudest of.** A mysterious atmosphere equally striking by day and by night, carried by visual restraint while staying lightweight in Three.js. |
 | **`variant-7`** | **Railroad Crossing - Kamakurakōkō-mae** *(Enoden Line)* | 3D (Three.js) | Yes | **The most complex and time-consuming to build.** A tribute to the *fumikiri* ubiquitous across Japan and anime (*Slam Dunk*, *5 Centimeters per Second*, *Your Lie in April*). High detail density without tanking performance. |
-| **`variant-5`** | **Chureito Pagoda** *(Fujiyoshida, Yamanashi)* | 3D (Three.js) | Yes | **The iconic panorama facing Mount Fuji.** Night mode looks gorgeous, though it remains the heaviest scene in the app despite multiple optimization passes. |
+| **`variant-5`** | **Chureito Pagoda** *(Fujiyoshida, Yamanashi)* | 3D (Three.js) | - | **The iconic panorama facing Mount Fuji.** Night mode looks gorgeous, though it remains the heaviest scene in the app despite multiple optimization passes. |
 | **`variant-3`** | **3D Zen Garden** | 3D (Three.js) | Yes | Translating the Japanese garden universe into volume and depth. |
-| **`variant-4`** | **Meguro River** *(Nakameguro, Tokyo)* | 3D (Three.js) | - | **The hardest one to capture.** Slightly underwhelmed by the final look compared to the real atmosphere of cherry trees overhanging the canal, though I still wanted to keep it in. |
+| **`variant-4`** | **Meguro River** *(Nakameguro, Tokyo)* | 3D (Three.js) | Yes | **The hardest one to capture.** Slightly underwhelmed by the final look compared to the real atmosphere of cherry trees overhanging the canal, though I still wanted to keep it in. |
 
 #### 3D Previews vs. Inspiration Photos
 

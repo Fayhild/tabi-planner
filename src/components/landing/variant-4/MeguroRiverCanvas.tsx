@@ -268,13 +268,15 @@ export interface MeguroRiverCanvasProps {
   sfxVolume?: number;
 }
 
+const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
+
 export function MeguroRiverCanvas({
   isNightMode = false,
   isSfxEnabled,
   onToggleSfx,
   showSfxButton = true,
-  sfxSrc = "/sounds/meguro-river-sfx.mp3",
-  nightSfxSrc = "/sounds/meguro-river-night-sfx.mp3",
+  sfxSrc = `${basePath}/sounds/meguro-river-sfx.mp3`,
+  nightSfxSrc = `${basePath}/sounds/meguro-river-night-sfx.mp3`,
   sfxVolume = 0.35,
 }: MeguroRiverCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);

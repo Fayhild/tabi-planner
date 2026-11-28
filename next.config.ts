@@ -1,10 +1,13 @@
 import type { NextConfig } from "next";
 
+const isProd = process.env.NODE_ENV === "production";
+
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
-  devIndicators: false
+  output: "export",
+  basePath: isProd ? "/tabi-planner" : "",
+  images: {
+    unoptimized: true,
+  },
 };
 
 export default nextConfig;
