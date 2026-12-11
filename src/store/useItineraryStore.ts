@@ -1,5 +1,7 @@
 import { create } from 'zustand';
-import { db } from '@/lib/db';
+import { db } from "@/lib/db";
+import { useLocaleStore, Locale } from "@/store/useLocaleStore";
+import { resolveSeedField } from "@/hooks/useTranslation";
 import { Itinerary, ItineraryDay, ItineraryItem } from '@/types';
 
 function generateUUID(): string {
@@ -7,6 +9,12 @@ function generateUUID(): string {
     return crypto.randomUUID();
   }
   return 'itin-' + Date.now().toString(36) + '-' + Math.random().toString(36).substring(2, 9);
+}
+
+function getCopySuffix(locale: Locale): string {
+  if (locale === "en") return "(copy)";
+  if (locale === "ja") return "(コピー)";
+  return "(copie)";
 }
 
 export interface ItineraryState {
@@ -103,73 +111,96 @@ export const useItineraryStore = create<ItineraryState>((set, get) => ({
   },
 
   duplicateItinerary: async (id: string) => {
-    const { itineraries, days, items } = get();
-    const source = itineraries.find((it) => it.id === id);
-    if (!source) throw new Error(`Itinerary not found: ${id}`);
+  const { itineraries, days, items } = get();
+  const source = itineraries.find((it) => it.id === id);
+  if (!source) {
+    throw new Error(`Itinerary not found: ${id}`);
+  }
+  const locale = useLocaleStore.getState().locale;
+  const now = new Date().toISOString();
+  const newItineraryId = `itin-${crypto.randomUUID()}`;
 
-    const newItineraryId = generateUUID();
-    const now = new Date().toISOString();
+  // 1. Nom et description : valeur modifiée si existante, sinon traduction du seed
+  const resolvedName = resolveSeedField(
+    locale,
+    `seed.itineraries.${source.id}.name`,
+    source.name
+  ).trim();
 
-    const newItinerary: Itinerary = {
-      ...source,
-      id: newItineraryId,
-      name: `${source.name} (copie)`,
-      createdAt: now,
-      updatedAt: now,
-      regionScope: source.regionScope ? [...source.regionScope] : [],
+  const resolvedDescription = resolveSeedField(
+    locale,
+    `seed.itineraries.${source.id}.description`,
+    source.description
+  );
+
+  const suffix = getCopySuffix(locale);
+
+  const newItinerary = {
+    ...source,
+    id: newItineraryId,
+    name: resolvedName ? `${resolvedName} ${suffix}` : suffix,
+    description: resolvedDescription,
+    regionScope: [...(source.regionScope ?? [])],
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // 2. Journées : résolution du titre de chaque jour
+  const sourceDays = days
+    .filter((d) => d.itineraryId === id)
+    .sort((a, b) => a.dayNumber - b.dayNumber);
+
+  const dayIdMap = new Map<string, string>();
+  const newDays = sourceDays.map((day) => {
+    const newDayId = `day-${crypto.randomUUID()}`;
+    dayIdMap.set(day.id, newDayId);
+
+    return {
+      ...day,
+      id: newDayId,
+      itineraryId: newItineraryId,
+      title: resolveSeedField(locale, `seed.days.${day.id}`, day.title),
     };
+  });
 
-    const sourceDays = days
-      .filter((d) => d.itineraryId === id)
-      .sort((a, b) => a.dayNumber - b.dayNumber);
+  // 3. Étapes : résolution des notes de chaque activité
+  const sourceDayIds = new Set(sourceDays.map((d) => d.id));
+  const sourceItems = items
+    .filter((item) => sourceDayIds.has(item.dayId))
+    .sort((a, b) => a.order - b.order);
 
-    const dayIdMap = new Map<string, string>();
-    const newDays: ItineraryDay[] = sourceDays.map((sd) => {
-      const newDayId = generateUUID();
-      dayIdMap.set(sd.id, newDayId);
-      return {
-        id: newDayId,
-        itineraryId: newItineraryId,
-        dayNumber: sd.dayNumber,
-        title: sd.title,
-      };
-    });
+  const newItems = sourceItems.map((item) => ({
+    ...item,
+    id: `item-${crypto.randomUUID()}`,
+    dayId: dayIdMap.get(item.dayId)!,
+    notes: resolveSeedField(
+      locale,
+      `seed.itineraryItems.${item.id}.notes`,
+      item.notes
+    ),
+  }));
 
-    const sourceDayIds = new Set(sourceDays.map((d) => d.id));
-    const sourceItems = items
-      .filter((item) => sourceDayIds.has(item.dayId))
-      .sort((a, b) => a.order - b.order);
-
-    const newItems: ItineraryItem[] = sourceItems.map((item) => {
-      const newDayId = dayIdMap.get(item.dayId)!;
-      return {
-        id: generateUUID(),
-        dayId: newDayId,
-        poiId: item.poiId,
-        order: item.order,
-        notes: item.notes || '',
-      };
-    });
-
-    await db.transaction('rw', [db.itineraries, db.itineraryDays, db.itineraryItems], async () => {
+  // 4. Sauvegarde Dexie + mise à jour du store
+  await db.transaction(
+    "rw",
+    db.itineraries,
+    db.itineraryDays,
+    db.itineraryItems,
+    async () => {
       await db.itineraries.add(newItinerary);
-      if (newDays.length > 0) {
-        await db.itineraryDays.bulkAdd(newDays);
-      }
-      if (newItems.length > 0) {
-        await db.itineraryItems.bulkAdd(newItems);
-      }
-    });
+      if (newDays.length > 0) await db.itineraryDays.bulkAdd(newDays);
+      if (newItems.length > 0) await db.itineraryItems.bulkAdd(newItems);
+    }
+  );
 
-    set((state) => ({
-      itineraries: [...state.itineraries, newItinerary],
-      days: [...state.days, ...newDays],
-      items: [...state.items, ...newItems],
-    }));
+  set((state) => ({
+    itineraries: [...state.itineraries, newItinerary],
+    days: [...state.days, ...newDays],
+    items: [...state.items, ...newItems],
+  }));
 
-    return newItineraryId;
-  },
-
+  return newItineraryId;
+},
   updateItinerary: async (id: string, data: Partial<Itinerary>) => {
     const updatedAt = new Date().toISOString();
     const updatePayload = { ...data, updatedAt };
