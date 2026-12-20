@@ -33,6 +33,8 @@ export interface City {
   name: string;
   nameJa: string;
   hidden: boolean;
+  latitude?: number;
+  longitude?: number;
 }
 
 // Tokyo-specific

@@ -54,6 +54,19 @@ export class JapTripDB extends Dexie {
         }
       });
     });
+
+    // v3: optional GPS coordinates on cities (non-indexed)
+    this.version(3).stores({
+      regions: 'id, name',
+      prefectures: 'id, regionId, name',
+      cities: 'id, prefectureId, name',
+      wards: 'id, prefectureId, name',
+      districts: 'id, wardId, name',
+      pois: 'id, cityId, wardId, districtId, prefectureId, regionId, category, status, name, priority',
+      itineraries: 'id, name',
+      itineraryDays: 'id, itineraryId, dayNumber',
+      itineraryItems: 'id, dayId, poiId, order',
+    });
   }
 
   async isSeeded(): Promise<boolean> {

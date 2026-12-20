@@ -88,11 +88,15 @@ function CityFormContent({
   );
   const [regionId, setRegionId] = React.useState<string>(initialRegionId);
   const [prefectureId, setPrefectureId] = React.useState<string>(initialPrefId);
-  const [wardId, setWardId] = React.useState<string>(
-    defaultWardId || ""
-  );
+  const [wardId, setWardId] = React.useState<string>(defaultWardId || "");
   const [name, setName] = React.useState(city?.name || "");
   const [nameJa, setNameJa] = React.useState(city?.nameJa || "");
+  const [latitude, setLatitude] = React.useState<string>(
+    city?.latitude !== undefined ? city.latitude.toString() : ""
+  );
+  const [longitude, setLongitude] = React.useState<string>(
+    city?.longitude !== undefined ? city.longitude.toString() : ""
+  );
   const [error, setError] = React.useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [isConfirmingDelete, setIsConfirmingDelete] = React.useState(false);
@@ -154,6 +158,37 @@ function CityFormContent({
       return;
     }
 
+    let parsedCoords: { latitude?: number; longitude?: number } = {};
+    if (entityType === "city") {
+      const rawLat = latitude.trim();
+      const rawLng = longitude.trim();
+      const hasLat = rawLat !== "";
+      const hasLng = rawLng !== "";
+
+      if (hasLat !== hasLng) {
+        setError(
+          "Renseignez les deux coordonnées (latitude et longitude) ou laissez-les vides."
+        );
+        return;
+      }
+
+      if (hasLat && hasLng) {
+        const latNum = Number(rawLat);
+        const lngNum = Number(rawLng);
+        if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) {
+          setError(t("poiForm.errorCoordsInvalid"));
+          return;
+        }
+        if (latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180) {
+          setError(t("poiForm.errorCoordsOutOfBounds"));
+          return;
+        }
+        parsedCoords = { latitude: latNum, longitude: lngNum };
+      } else if (isEditMode) {
+        parsedCoords = { latitude: undefined, longitude: undefined };
+      }
+    }
+
     try {
       setIsSubmitting(true);
 
@@ -164,7 +199,6 @@ function CityFormContent({
           return;
         }
 
-        // Vérification de doublon uniquement sur le nom latin Romaji + préfecture
         const normalizedTarget = normalizeRomaji(trimmedName);
         const isDuplicateCity = cities.some(
           (c) =>
@@ -183,6 +217,7 @@ function CityFormContent({
           name: trimmedName,
           nameJa: trimmedNameJa,
           prefectureId,
+          ...parsedCoords,
         });
       } else if (entityType === "city") {
         if (!prefectureId) {
@@ -191,7 +226,6 @@ function CityFormContent({
           return;
         }
 
-        // Vérification de doublon uniquement sur le nom latin Romaji + préfecture
         const normalizedTarget = normalizeRomaji(trimmedName);
         const isDuplicateCity = cities.some(
           (c) =>
@@ -210,6 +244,7 @@ function CityFormContent({
           nameJa: trimmedNameJa,
           prefectureId,
           hidden: false,
+          ...parsedCoords,
         });
       } else if (entityType === "district") {
         if (!wardId) {
@@ -277,7 +312,8 @@ function CityFormContent({
       {!isEditMode ? (
         <div>
           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-            {t("cityForm.entityTypeLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
+            {t("cityForm.entityTypeLabel")}{" "}
+            <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
           </label>
           <Select
             value={entityType}
@@ -318,7 +354,8 @@ function CityFormContent({
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              {t("cityForm.prefectureLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
+              {t("cityForm.prefectureLabel")}{" "}
+              <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
             </label>
             <Select
               value={prefectureId}
@@ -335,13 +372,48 @@ function CityFormContent({
               {t("cityForm.tokyoPrefNote")}
             </p>
           </div>
+
+          {/* Coordonnées GPS optionnelles de la ville */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t("poiForm.latitudeLabel")}{" "}
+                <span className="text-slate-400 dark:text-slate-500 font-normal whitespace-nowrap">
+                  ({t("common.optional")})
+                </span>
+              </label>
+              <Input
+                type="number"
+                step="any"
+                value={latitude}
+                onChange={(e) => setLatitude(e.target.value)}
+                placeholder="35.0116"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t("poiForm.longitudeLabel")}{" "}
+                <span className="text-slate-400 dark:text-slate-500 font-normal whitespace-nowrap">
+                  ({t("common.optional")})
+                </span>
+              </label>
+              <Input
+                type="number"
+                step="any"
+                value={longitude}
+                onChange={(e) => setLongitude(e.target.value)}
+                placeholder="135.7681"
+              />
+            </div>
+          </div>
         </div>
       )}
 
       {entityType === "district" && (
         <div>
           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-            {t("cityForm.wardLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
+            {t("cityForm.wardLabel")}{" "}
+            <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
           </label>
           <Select value={wardId} onChange={(e) => setWardId(e.target.value)}>
             <option value="">{t("geoSelect.selectWard")}</option>
@@ -357,7 +429,8 @@ function CityFormContent({
       {/* Name (Romaji) */}
       <div>
         <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-          {t("cityForm.nameLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
+          {t("cityForm.nameLabel")}{" "}
+          <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
         </label>
         <Input
           value={name}
@@ -503,7 +576,7 @@ export function CityForm({
   };
 
   return (
-    <Drawer open={open} onClose={onClose} title={getDrawerTitle()} width={460}>
+    <Drawer open={open} onClose={onClose} title={getDrawerTitle()} width={520}>
       {open && (
         <CityFormContent
           key={`city-form-${city ? city.id : defaultType}-${defaultPrefectureId || ""}-${defaultWardId || ""}`}

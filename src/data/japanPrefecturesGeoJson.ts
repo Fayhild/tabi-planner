@@ -323,13 +323,32 @@ function normalizeCityKey(name: string): string {
     .replace(/[^a-z]/g, "");
 }
 
+function isValidLatLng(lat: unknown, lng: unknown): lat is number {
+  return (
+    typeof lat === "number" &&
+    typeof lng === "number" &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
 export function resolveCityCoordinates(
   city: City,
   visiblePoisInCity: Poi[]
 ): [number, number] {
+  const { latitude, longitude } = city;
+  if (isValidLatLng(latitude, longitude) && typeof longitude === "number") {
+    return [latitude, longitude];
+  }
+
   if (JAPAN_CITY_GAZETTEER[city.id]) {
     return JAPAN_CITY_GAZETTEER[city.id];
   }
+  // ... reste de la fonction inchangé
 
   const normalized = normalizeCityKey(city.name);
   if (normalized && JAPAN_CITY_GAZETTEER[normalized]) {

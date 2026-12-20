@@ -69,7 +69,7 @@ export const fr = {
     district: "Quartier (District)",
     selectDistrict: "Sélectionner un quartier...",
     selectWardFirst: "Choisissez d'abord un arrondissement",
-    city: "Ville (City)",
+    city: "Ville",
     selectCity: "Sélectionner une ville...",
     noCitiesAvailable: "Aucune ville enregistrée (ajoutez-en une via 'Ajouter Ville')",
     selectPrefectureFirst: "Choisissez d'abord une préfecture",
