@@ -469,6 +469,7 @@ interface RouteSegment {
   edgeKey: string;
   type: "intra" | "inter";
   dayId: string;
+  nextDayId?: string;
   baseColor: string;
   color: string;
   from: [number, number];
@@ -485,7 +486,7 @@ interface GeoBreadcrumbItem {
 
 type FocusRequest =
   | { type: "all"; ts: number }
-  | { type: "day"; dayId: string; ts: number }
+  | { type: "days"; dayIds: string[]; ts: number }
   | { type: "step"; step: ResolvedStep; ts: number }
   | { type: "deselect"; itemId?: string; ts: number };
 
@@ -621,7 +622,6 @@ interface MapControllerProps {
   baseLayer: BaseMapLayer;
   allSteps: ResolvedStep[];
   dayGroups: DayGroup[];
-  selectedDayId: string | null;
   focusRequest: FocusRequest | null;
   onFocusHandled: () => void;
   markerRefs: React.MutableRefObject<Record<string, L.Marker | null>>;
@@ -749,13 +749,17 @@ function MapController({
       return;
     }
 
-    if (focusRequest.type === "day") {
+    if (focusRequest.type === "days") {
       map.closePopup();
-      const group = dayGroups.find((g) => g.day.id === focusRequest.dayId);
-      if (group && group.steps.length === 1) {
-        map.flyTo(group.steps[0].position, 14, { duration: 0.85 });
-      } else if (group && group.steps.length > 1) {
-        const bounds = L.latLngBounds(group.steps.map((s) => s.position));
+      const targetSet = new Set(focusRequest.dayIds);
+      const matchingSteps = dayGroups
+        .filter((g) => targetSet.has(g.day.id))
+        .flatMap((g) => g.steps);
+
+      if (matchingSteps.length === 1) {
+        map.flyTo(matchingSteps[0].position, 14, { duration: 0.85 });
+      } else if (matchingSteps.length > 1) {
+        const bounds = L.latLngBounds(matchingSteps.map((s) => s.position));
         if (bounds.isValid()) {
           map.flyToBounds(bounds, {
             padding: [75, 75],
@@ -869,7 +873,8 @@ export function ItineraryMapModal({
   const [geoZoomTarget, setGeoZoomTarget] = useState<GeoZoomTarget | null>(null);
 
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(true);
-  const [selectedDayId, setSelectedDayId] = useState<string | null>(null);
+  // Multi-sélection par checkbox dans "Filtrer par journées" (vide = Tous les jours)
+  const [selectedDayIds, setSelectedDayIds] = useState<string[]>([]);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
@@ -884,7 +889,7 @@ export function ItineraryMapModal({
 
   useEffect(() => {
     if (open) {
-      setSelectedDayId(null);
+      setSelectedDayIds([]);
       setSelectedItemId(null);
       setHoveredItemId(null);
       setSelectedEdgeKey(null);
@@ -897,6 +902,9 @@ export function ItineraryMapModal({
       setSelectedGeoDistrictId(null);
     }
   }, [open, itineraryId]);
+
+  const selectedDaySet = useMemo(() => new Set(selectedDayIds), [selectedDayIds]);
+  const hasDayFilter = selectedDayIds.length > 0;
 
   const itinerary = useMemo(
     () => itineraries.find((it) => it.id === itineraryId),
@@ -1082,6 +1090,7 @@ export function ItineraryMapModal({
           edgeKey,
           type: "inter",
           dayId: group.day.id,
+          nextDayId: nextGroup.day.id,
           baseColor: DEFAULT_INTER_DAY_COLOR,
           color: isSelected ? SELECTED_ROUTE_COLOR : DEFAULT_INTER_DAY_COLOR,
           from: lastStepOfDay.position,
@@ -1156,17 +1165,49 @@ export function ItineraryMapModal({
     setDraftCurveOffsets({});
   }, []);
 
-  const handleSelectDayFilter = (dayId: string | null) => {
-    setSelectedDayId(dayId);
+  const handleSelectAllDays = () => {
+    setSelectedDayIds([]);
     setSelectedItemId(null);
-    if (dayId === null) {
+    setFocusRequest({ type: "all", ts: Date.now() });
+  };
+
+  const handleToggleDayCheckbox = (dayId: string) => {
+    setSelectedItemId(null);
+    const exists = selectedDaySet.has(dayId);
+    const nextIds = exists
+      ? selectedDayIds.filter((id) => id !== dayId)
+      : [...selectedDayIds, dayId];
+
+    setSelectedDayIds(nextIds);
+
+    if (nextIds.length === 0) {
       setFocusRequest({ type: "all", ts: Date.now() });
     } else {
-      setFocusRequest({ type: "day", dayId, ts: Date.now() });
+      setFocusRequest({ type: "days", dayIds: nextIds, ts: Date.now() });
       const dayEl = timelineDayRefs.current[dayId];
       if (dayEl) {
         dayEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
+    }
+  };
+
+  // Comportement exclusif conservé pour la frise chronologique
+  const handleTimelineExclusiveDayClick = (dayId: string) => {
+    setSelectedItemId(null);
+    const isAlreadyExclusive =
+      selectedDayIds.length === 1 && selectedDayIds[0] === dayId;
+
+    if (isAlreadyExclusive) {
+      setSelectedDayIds([]);
+      setFocusRequest({ type: "all", ts: Date.now() });
+      return;
+    }
+
+    setSelectedDayIds([dayId]);
+    setFocusRequest({ type: "days", dayIds: [dayId], ts: Date.now() });
+    const dayEl = timelineDayRefs.current[dayId];
+    if (dayEl) {
+      dayEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   };
 
@@ -1182,8 +1223,8 @@ export function ItineraryMapModal({
     }
 
     setSelectedItemId(step.item.id);
-    if (selectedDayId !== null && selectedDayId !== step.day.id) {
-      setSelectedDayId(step.day.id);
+    if (hasDayFilter) {
+      setSelectedDayIds([step.day.id]);
     }
     setFocusRequest({ type: "step", step, ts: Date.now() });
   };
@@ -1433,7 +1474,7 @@ export function ItineraryMapModal({
                 <ListOrdered className="h-3.5 w-3.5 text-[#C53D43] dark:text-[#F07A7F]" />
                 {t("itinerary.filterByDay")}
               </span>
-              {selectedDayId && (
+              {hasDayFilter && (
                 <span className="text-[10px] font-medium text-slate-500 normal-case dark:text-slate-400">
                   {t("itinerary.ghostModeActive")}
                 </span>
@@ -1441,22 +1482,26 @@ export function ItineraryMapModal({
             </div>
 
             <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-0.5">
-              <button
-                type="button"
-                onClick={() => handleSelectDayFilter(null)}
+              <label
                 className={cn(
-                  "px-2.5 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer border",
-                  selectedDayId === null
+                  "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer border select-none",
+                  !hasDayFilter
                     ? "bg-slate-900 text-white border-slate-900 shadow-xs dark:bg-[#C53D43] dark:border-[#C53D43]"
                     : "bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50 dark:bg-[#1E2736] dark:text-slate-200 dark:border-slate-700 dark:hover:border-slate-600 dark:hover:bg-[#263244]"
                 )}
               >
-                {t("itinerary.allDays")}
-              </button>
+                <input
+                  type="checkbox"
+                  checked={!hasDayFilter}
+                  onChange={handleSelectAllDays}
+                  className="h-3 w-3 rounded accent-[#C53D43] dark:accent-[#F07A7F] cursor-pointer"
+                />
+                <span>{t("itinerary.allDays")}</span>
+              </label>
 
               {dayGroups.map((group) => {
                 const isEmpty = group.steps.length === 0;
-                const isSelected = selectedDayId === group.day.id;
+                const isSelected = selectedDaySet.has(group.day.id);
                 const dayTitle = getDayTitle(group.day);
                 const dayShortLabel = t("itinerary.dayShort", {
                   number: group.day.dayNumber,
@@ -1467,11 +1512,8 @@ export function ItineraryMapModal({
                     : t("itinerary.stepCountMany", { count: group.steps.length });
 
                 return (
-                  <button
+                  <label
                     key={group.day.id}
-                    type="button"
-                    disabled={isEmpty}
-                    onClick={() => handleSelectDayFilter(group.day.id)}
                     style={
                       isEmpty
                         ? undefined
@@ -1488,11 +1530,11 @@ export function ItineraryMapModal({
                           }
                     }
                     className={cn(
-                      "inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border transition-all",
+                      "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border transition-all select-none",
                       isEmpty
                         ? "bg-slate-100 border-slate-200 text-slate-400 opacity-50 cursor-not-allowed dark:bg-slate-800/60 dark:border-slate-700 dark:text-slate-500"
                         : isSelected
-                        ? "shadow-xs scale-[1.03] cursor-pointer"
+                        ? "shadow-xs scale-[1.02] cursor-pointer"
                         : "hover:bg-slate-50 cursor-pointer dark:hover:bg-slate-700/60"
                     )}
                     title={
@@ -1505,14 +1547,25 @@ export function ItineraryMapModal({
                           })
                     }
                   >
-                    {!isEmpty && !isSelected && (
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: group.dayColor }}
-                      />
-                    )}
+                    <input
+                      type="checkbox"
+                      disabled={isEmpty}
+                      checked={isSelected}
+                      onChange={() => handleToggleDayCheckbox(group.day.id)}
+                      style={
+                        !isEmpty && isSelected
+                          ? { accentColor: "#ffffff" }
+                          : !isEmpty
+                          ? { accentColor: group.dayColor }
+                          : undefined
+                      }
+                      className={cn(
+                        "h-3 w-3 rounded",
+                        isEmpty ? "cursor-not-allowed" : "cursor-pointer"
+                      )}
+                    />
                     <span>{dayShortLabel}</span>
-                  </button>
+                  </label>
                 );
               })}
             </div>
@@ -1532,7 +1585,7 @@ export function ItineraryMapModal({
             ) : (
               dayGroups.map((group) => {
                 const isDayDimmed =
-                  selectedDayId !== null && selectedDayId !== group.day.id;
+                  hasDayFilter && !selectedDaySet.has(group.day.id);
                 const dayTitle = getDayTitle(group.day);
                 const groupStepsLabel =
                   group.steps.length <= 1
@@ -1555,11 +1608,7 @@ export function ItineraryMapModal({
                     <button
                       type="button"
                       disabled={group.steps.length === 0}
-                      onClick={() =>
-                        handleSelectDayFilter(
-                          selectedDayId === group.day.id ? null : group.day.id
-                        )
-                      }
+                      onClick={() => handleTimelineExclusiveDayClick(group.day.id)}
                       className={cn(
                         "w-full flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-100 text-left dark:border-slate-700",
                         group.steps.length > 0 ? "cursor-pointer" : "cursor-default"
@@ -1876,7 +1925,6 @@ export function ItineraryMapModal({
               baseLayer={baseLayer}
               allSteps={allSteps}
               dayGroups={dayGroups}
-              selectedDayId={selectedDayId}
               focusRequest={focusRequest}
               onFocusHandled={handleFocusHandled}
               markerRefs={markerRefs}
@@ -1921,7 +1969,12 @@ export function ItineraryMapModal({
             <Pane name="itinerary-routes-pane" style={{ zIndex: 450 }}>
               {showInterDayLinks &&
                 interDaySegments.map((seg) => {
-                  const isGhost = selectedDayId !== null;
+                  const isGhost =
+                    hasDayFilter &&
+                    !(
+                      selectedDaySet.has(seg.dayId) ||
+                      (seg.nextDayId ? selectedDaySet.has(seg.nextDayId) : false)
+                    );
                   const isSelected =
                     selectedEdgeKey === seg.edgeKey ||
                     draggingEdgeKey === seg.edgeKey;
@@ -1959,7 +2012,7 @@ export function ItineraryMapModal({
 
               {intraDaySegments.map((seg) => {
                 const isGhost =
-                  selectedDayId !== null && selectedDayId !== seg.dayId;
+                  hasDayFilter && !selectedDaySet.has(seg.dayId);
                 const isSelected =
                   selectedEdgeKey === seg.edgeKey ||
                   draggingEdgeKey === seg.edgeKey;
@@ -2014,7 +2067,12 @@ export function ItineraryMapModal({
               {showInterDayLinks &&
                 interDaySegments.map((seg) => {
                   if (!seg.bezier.showChevron) return null;
-                  const isGhost = selectedDayId !== null;
+                  const isGhost =
+                    hasDayFilter &&
+                    !(
+                      selectedDaySet.has(seg.dayId) ||
+                      (seg.nextDayId ? selectedDaySet.has(seg.nextDayId) : false)
+                    );
                   const isSelected =
                     selectedEdgeKey === seg.edgeKey ||
                     draggingEdgeKey === seg.edgeKey;
@@ -2048,7 +2106,7 @@ export function ItineraryMapModal({
               {intraDaySegments.map((seg) => {
                 if (!seg.bezier.showChevron) return null;
                 const isGhost =
-                  selectedDayId !== null && selectedDayId !== seg.dayId;
+                  hasDayFilter && !selectedDaySet.has(seg.dayId);
                 const isSelected =
                   selectedEdgeKey === seg.edgeKey ||
                   draggingEdgeKey === seg.edgeKey;
@@ -2083,7 +2141,7 @@ export function ItineraryMapModal({
             <Pane name="itinerary-markers-pane" style={{ zIndex: 620 }}>
               {allSteps.map((step, globalIdx) => {
                 const isGhost =
-                  selectedDayId !== null && selectedDayId !== step.day.id;
+                  hasDayFilter && !selectedDaySet.has(step.day.id);
                 const isHighlighted =
                   !isGhost &&
                   (selectedItemId === step.item.id ||
