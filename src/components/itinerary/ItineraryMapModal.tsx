@@ -1773,6 +1773,7 @@ export function ItineraryMapModal({
                     }}
                   >
                     <Popup
+                      pane="popupPane"
                       className="custom-leaflet-popup"
                       minWidth={300}
                       maxWidth={380}
