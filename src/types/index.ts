@@ -80,6 +80,7 @@ export interface Itinerary {
   createdAt: string;
   updatedAt: string;
   regionScope: string[]; // region IDs to scope
+  interDayCurveOffsets?: Record<string, number>;
 }
 
 export interface ItineraryDay {

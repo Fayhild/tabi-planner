@@ -29,6 +29,11 @@ export interface ItineraryState {
   createItinerary: (data: Omit<Itinerary, 'id' | 'createdAt' | 'updatedAt'>) => Promise<string>;
   duplicateItinerary: (id: string) => Promise<string>;
   updateItinerary: (id: string, data: Partial<Itinerary>) => Promise<void>;
+  setInterDayCurveOffset: (
+    itineraryId: string,
+    edgeKey: string,
+    offset: number | null
+  ) => Promise<void>;
   deleteItinerary: (id: string) => Promise<void>;
   addDay: (itineraryId: string, title?: string) => Promise<string>;
   updateDay: (id: string, data: Partial<ItineraryDay>) => Promise<void>;
@@ -111,96 +116,106 @@ export const useItineraryStore = create<ItineraryState>((set, get) => ({
   },
 
   duplicateItinerary: async (id: string) => {
-  const { itineraries, days, items } = get();
-  const source = itineraries.find((it) => it.id === id);
-  if (!source) {
-    throw new Error(`Itinerary not found: ${id}`);
-  }
-  const locale = useLocaleStore.getState().locale;
-  const now = new Date().toISOString();
-  const newItineraryId = `itin-${crypto.randomUUID()}`;
-
-  // 1. Nom et description : valeur modifiée si existante, sinon traduction du seed
-  const resolvedName = resolveSeedField(
-    locale,
-    `seed.itineraries.${source.id}.name`,
-    source.name
-  ).trim();
-
-  const resolvedDescription = resolveSeedField(
-    locale,
-    `seed.itineraries.${source.id}.description`,
-    source.description
-  );
-
-  const suffix = getCopySuffix(locale);
-
-  const newItinerary = {
-    ...source,
-    id: newItineraryId,
-    name: resolvedName ? `${resolvedName} ${suffix}` : suffix,
-    description: resolvedDescription,
-    regionScope: [...(source.regionScope ?? [])],
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  // 2. Journées : résolution du titre de chaque jour
-  const sourceDays = days
-    .filter((d) => d.itineraryId === id)
-    .sort((a, b) => a.dayNumber - b.dayNumber);
-
-  const dayIdMap = new Map<string, string>();
-  const newDays = sourceDays.map((day) => {
-    const newDayId = `day-${crypto.randomUUID()}`;
-    dayIdMap.set(day.id, newDayId);
-
-    return {
-      ...day,
-      id: newDayId,
-      itineraryId: newItineraryId,
-      title: resolveSeedField(locale, `seed.days.${day.id}`, day.title),
-    };
-  });
-
-  // 3. Étapes : résolution des notes de chaque activité
-  const sourceDayIds = new Set(sourceDays.map((d) => d.id));
-  const sourceItems = items
-    .filter((item) => sourceDayIds.has(item.dayId))
-    .sort((a, b) => a.order - b.order);
-
-  const newItems = sourceItems.map((item) => ({
-    ...item,
-    id: `item-${crypto.randomUUID()}`,
-    dayId: dayIdMap.get(item.dayId)!,
-    notes: resolveSeedField(
-      locale,
-      `seed.itineraryItems.${item.id}.notes`,
-      item.notes
-    ),
-  }));
-
-  // 4. Sauvegarde Dexie + mise à jour du store
-  await db.transaction(
-    "rw",
-    db.itineraries,
-    db.itineraryDays,
-    db.itineraryItems,
-    async () => {
-      await db.itineraries.add(newItinerary);
-      if (newDays.length > 0) await db.itineraryDays.bulkAdd(newDays);
-      if (newItems.length > 0) await db.itineraryItems.bulkAdd(newItems);
+    const { itineraries, days, items } = get();
+    const source = itineraries.find((it) => it.id === id);
+    if (!source) {
+      throw new Error(`Itinerary not found: ${id}`);
     }
-  );
+    const locale = useLocaleStore.getState().locale;
+    const now = new Date().toISOString();
+    const newItineraryId = `itin-${crypto.randomUUID()}`;
 
-  set((state) => ({
-    itineraries: [...state.itineraries, newItinerary],
-    days: [...state.days, ...newDays],
-    items: [...state.items, ...newItems],
-  }));
+    const resolvedName = resolveSeedField(
+      locale,
+      `seed.itineraries.${source.id}.name`,
+      source.name
+    ).trim();
 
-  return newItineraryId;
-},
+    const resolvedDescription = resolveSeedField(
+      locale,
+      `seed.itineraries.${source.id}.description`,
+      source.description
+    );
+
+    const suffix = getCopySuffix(locale);
+
+    const sourceDays = days
+      .filter((d) => d.itineraryId === id)
+      .sort((a, b) => a.dayNumber - b.dayNumber);
+
+    const dayIdMap = new Map<string, string>();
+    const newDays = sourceDays.map((day) => {
+      const newDayId = `day-${crypto.randomUUID()}`;
+      dayIdMap.set(day.id, newDayId);
+
+      return {
+        ...day,
+        id: newDayId,
+        itineraryId: newItineraryId,
+        title: resolveSeedField(locale, `seed.days.${day.id}`, day.title),
+      };
+    });
+
+    const remappedCurves: Record<string, number> = {};
+    if (source.interDayCurveOffsets) {
+      for (const [edgeKey, ratio] of Object.entries(source.interDayCurveOffsets)) {
+        const [fromDayId, toDayId] = edgeKey.split("->");
+        const mappedFrom = fromDayId ? dayIdMap.get(fromDayId) : undefined;
+        const mappedTo = toDayId ? dayIdMap.get(toDayId) : undefined;
+        if (mappedFrom && mappedTo) {
+          remappedCurves[`${mappedFrom}->${mappedTo}`] = ratio;
+        }
+      }
+    }
+
+    const newItinerary: Itinerary = {
+      ...source,
+      id: newItineraryId,
+      name: resolvedName ? `${resolvedName} ${suffix}` : suffix,
+      description: resolvedDescription,
+      regionScope: [...(source.regionScope ?? [])],
+      interDayCurveOffsets: Object.keys(remappedCurves).length > 0 ? remappedCurves : undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const sourceDayIds = new Set(sourceDays.map((d) => d.id));
+    const sourceItems = items
+      .filter((item) => sourceDayIds.has(item.dayId))
+      .sort((a, b) => a.order - b.order);
+
+    const newItems = sourceItems.map((item) => ({
+      ...item,
+      id: `item-${crypto.randomUUID()}`,
+      dayId: dayIdMap.get(item.dayId)!,
+      notes: resolveSeedField(
+        locale,
+        `seed.itineraryItems.${item.id}.notes`,
+        item.notes
+      ),
+    }));
+
+    await db.transaction(
+      "rw",
+      db.itineraries,
+      db.itineraryDays,
+      db.itineraryItems,
+      async () => {
+        await db.itineraries.add(newItinerary);
+        if (newDays.length > 0) await db.itineraryDays.bulkAdd(newDays);
+        if (newItems.length > 0) await db.itineraryItems.bulkAdd(newItems);
+      }
+    );
+
+    set((state) => ({
+      itineraries: [...state.itineraries, newItinerary],
+      days: [...state.days, ...newDays],
+      items: [...state.items, ...newItems],
+    }));
+
+    return newItineraryId;
+  },
+
   updateItinerary: async (id: string, data: Partial<Itinerary>) => {
     const updatedAt = new Date().toISOString();
     const updatePayload = { ...data, updatedAt };
@@ -212,6 +227,29 @@ export const useItineraryStore = create<ItineraryState>((set, get) => ({
         it.id === id ? { ...it, ...updatePayload } : it
       ),
     }));
+  },
+
+  setInterDayCurveOffset: async (
+    itineraryId: string,
+    edgeKey: string,
+    offset: number | null
+  ) => {
+    const current = get().itineraries.find((it) => it.id === itineraryId);
+    if (!current) return;
+
+    const nextOffsets: Record<string, number> = {
+      ...(current.interDayCurveOffsets ?? {}),
+    };
+
+    if (offset === null) {
+      delete nextOffsets[edgeKey];
+    } else {
+      nextOffsets[edgeKey] = offset;
+    }
+
+    await get().updateItinerary(itineraryId, {
+      interDayCurveOffsets: nextOffsets,
+    });
   },
 
   deleteItinerary: async (id: string) => {

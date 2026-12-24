@@ -64,6 +64,9 @@ const JAPAN_BOUNDS: L.LatLngBoundsExpression = [
 ];
 
 const TOKYO_PREF_ID = "pref-tokyo";
+const DEFAULT_CURVE_RATIO = 0.12;
+const DEFAULT_INTER_DAY_COLOR = "#64748B";
+const SELECTED_ROUTE_COLOR = "#2563EB";
 
 const DAY_COLOR_PALETTE = [
   "#C53D43",
@@ -264,33 +267,56 @@ function getDirectionalChevronIcon(params: {
   angleDeg: number;
   color: string;
   isGhost: boolean;
+  isSelected?: boolean;
+  isInteractive?: boolean;
+  edgeKey?: string;
 }): L.DivIcon {
-  const { angleDeg, color, isGhost } = params;
+  const {
+    angleDeg,
+    color,
+    isGhost,
+    isSelected = false,
+    isInteractive = false,
+    edgeKey = "",
+  } = params;
   const roundedAngle = Math.round(angleDeg);
-  const cacheKey = `${roundedAngle}|${color}|${isGhost ? 1 : 0}`;
+  const cacheKey = `${roundedAngle}|${color}|${isGhost ? 1 : 0}|${isSelected ? 1 : 0}|${isInteractive ? 1 : 0}|${edgeKey}`;
   const cached = chevronIconCache.get(cacheKey);
   if (cached) return cached;
 
   const opacity = isGhost ? 0.16 : 1;
+  const ringShadow = isSelected
+    ? "0 0 0 4px rgba(37, 99, 235, 0.35), 0 4px 12px rgba(15, 23, 42, 0.45)"
+    : "0 2px 6px rgba(15, 23, 42, 0.28)";
+  const size = isSelected ? 28 : 22;
+  const borderWidth = isSelected ? 3 : 2;
+  const pointerEvents = isInteractive && !isGhost ? "auto" : "none";
+  const cursor =
+    isInteractive && !isGhost ? (isSelected ? "grab" : "pointer") : "default";
+
   const icon = L.divIcon({
     className: "itinerary-route-chevron",
     html: `
-      <div style="
-        width: 22px;
-        height: 22px;
-        box-sizing: border-box;
-        border-radius: 9999px;
-        background-color: #ffffff;
-        border: 2px solid ${color};
-        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.28);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        opacity: ${opacity};
-        pointer-events: none;
-        user-select: none;
-        transition: opacity 0.2s ease;
-      ">
+      <div
+        ${edgeKey ? `data-edge-key="${escapeHtmlAttr(edgeKey)}"` : ""}
+        style="
+          width: ${size}px;
+          height: ${size}px;
+          box-sizing: border-box;
+          border-radius: 9999px;
+          background-color: #ffffff;
+          border: ${borderWidth}px solid ${color};
+          box-shadow: ${ringShadow};
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          opacity: ${opacity};
+          pointer-events: ${pointerEvents};
+          cursor: ${cursor};
+          user-select: none;
+          transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.2s ease;
+        "
+      >
         <svg
           width="18"
           height="18"
@@ -307,8 +333,8 @@ function getDirectionalChevronIcon(params: {
         </svg>
       </div>
     `,
-    iconSize: [22, 22],
-    iconAnchor: [11, 11],
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
   });
 
   chevronIconCache.set(cacheKey, icon);
@@ -325,7 +351,8 @@ interface QuadraticBezierResult {
 function buildQuadraticBezier(
   from: [number, number],
   to: [number, number],
-  samples = 24
+  samples = 24,
+  sagittaRatio = DEFAULT_CURVE_RATIO
 ): QuadraticBezierResult {
   const [lat1, lng1] = from;
   const [lat2, lng2] = to;
@@ -357,7 +384,7 @@ function buildQuadraticBezier(
     };
   }
 
-  const sagitta = 0.12 * dist;
+  const sagitta = sagittaRatio * dist;
   const perpX = -dy / dist;
   const perpY = dx / dist;
 
@@ -394,6 +421,32 @@ function buildQuadraticBezier(
   };
 }
 
+function computeCurveRatioFromPointer(
+  from: [number, number],
+  to: [number, number],
+  pointerLatLng: L.LatLng
+): number {
+  const crs = L.CRS.EPSG3857;
+  const p0 = crs.project(L.latLng(from[0], from[1]));
+  const p2 = crs.project(L.latLng(to[0], to[1]));
+  const pm = crs.project(pointerLatLng);
+
+  const dx = p2.x - p0.x;
+  const dy = p2.y - p0.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1e-3) return DEFAULT_CURVE_RATIO;
+
+  const perpX = -dy / dist;
+  const perpY = dx / dist;
+
+  const midX = (p0.x + p2.x) / 2;
+  const midY = (p0.y + p2.y) / 2;
+
+  const signedSagitta = (pm.x - midX) * perpX + (pm.y - midY) * perpY;
+  const ratio = (2 * signedSagitta) / dist;
+  return Math.max(-0.9, Math.min(0.9, ratio));
+}
+
 interface ResolvedStep {
   item: ItineraryItem;
   day: ItineraryDay;
@@ -413,9 +466,14 @@ interface DayGroup {
 
 interface RouteSegment {
   id: string;
+  edgeKey: string;
   type: "intra" | "inter";
   dayId: string;
+  baseColor: string;
   color: string;
+  from: [number, number];
+  to: [number, number];
+  curveRatio: number;
   bezier: QuadraticBezierResult;
 }
 
@@ -430,6 +488,131 @@ type FocusRequest =
   | { type: "day"; dayId: string; ts: number }
   | { type: "step"; step: ResolvedStep; ts: number }
   | { type: "deselect"; itemId?: string; ts: number };
+
+interface RouteCurveControllerProps {
+  selectedEdgeKey: string | null;
+  draggingEdgeKey: string | null;
+  editableSegments: RouteSegment[];
+  onStartDrag: (edgeKey: string) => void;
+  onUpdateDraftCurve: (edgeKey: string, ratio: number) => void;
+  onCommitDrag: (edgeKey: string, ratio: number) => void;
+  onResetEdgeCurve: (edgeKey: string) => void;
+  onCancelSelection: () => void;
+}
+
+function RouteCurveController({
+  selectedEdgeKey,
+  draggingEdgeKey,
+  editableSegments,
+  onStartDrag,
+  onUpdateDraftCurve,
+  onCommitDrag,
+  onResetEdgeCurve,
+  onCancelSelection,
+}: RouteCurveControllerProps) {
+  const map = useMap();
+  const draftRatioRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!draggingEdgeKey) {
+      draftRatioRef.current = null;
+      map.dragging.enable();
+      return;
+    }
+
+    const seg = editableSegments.find((s) => s.edgeKey === draggingEdgeKey);
+    if (!seg) return;
+
+    map.dragging.disable();
+    const container = map.getContainer();
+    const prevCursor = container.style.cursor;
+    container.style.cursor = "grabbing";
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      const point = L.point(e.clientX - rect.left, e.clientY - rect.top);
+      const latLng = map.containerPointToLatLng(point);
+      const nextRatio = computeCurveRatioFromPointer(seg.from, seg.to, latLng);
+      draftRatioRef.current = nextRatio;
+      onUpdateDraftCurve(draggingEdgeKey, nextRatio);
+    };
+
+    const handleMouseUp = (e: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      const point = L.point(e.clientX - rect.left, e.clientY - rect.top);
+      const latLng = map.containerPointToLatLng(point);
+      const finalRatio =
+        draftRatioRef.current ??
+        computeCurveRatioFromPointer(seg.from, seg.to, latLng);
+      onCommitDrag(draggingEdgeKey, finalRatio);
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+      map.dragging.enable();
+      container.style.cursor = prevCursor;
+    };
+  }, [
+    draggingEdgeKey,
+    editableSegments,
+    map,
+    onUpdateDraftCurve,
+    onCommitDrag,
+  ]);
+
+  useEffect(() => {
+    if (!selectedEdgeKey || draggingEdgeKey) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onCancelSelection();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [selectedEdgeKey, draggingEdgeKey, onCancelSelection]);
+
+  useEffect(() => {
+    const container = map.getContainer();
+
+    const handleContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const chevronEl = target?.closest("[data-edge-key]") as HTMLElement | null;
+      const edgeKey = chevronEl?.getAttribute("data-edge-key") ?? null;
+
+      if (selectedEdgeKey && edgeKey === selectedEdgeKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        onResetEdgeCurve(selectedEdgeKey);
+      }
+    };
+
+    const handleMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0 || !selectedEdgeKey) return;
+      const target = e.target as HTMLElement | null;
+      const chevronEl = target?.closest("[data-edge-key]") as HTMLElement | null;
+      const edgeKey = chevronEl?.getAttribute("data-edge-key");
+      if (edgeKey === selectedEdgeKey) {
+        onStartDrag(selectedEdgeKey);
+      }
+    };
+
+    container.addEventListener("contextmenu", handleContextMenu, true);
+    container.addEventListener("mousedown", handleMouseDown, true);
+
+    return () => {
+      container.removeEventListener("contextmenu", handleContextMenu, true);
+      container.removeEventListener("mousedown", handleMouseDown, true);
+    };
+  }, [map, selectedEdgeKey, onResetEdgeCurve, onStartDrag]);
+
+  return null;
+}
 
 interface MapControllerProps {
   open: boolean;
@@ -660,6 +843,9 @@ export function ItineraryMapModal({
   const itineraries = useItineraryStore((state) => state.itineraries);
   const days = useItineraryStore((state) => state.days);
   const items = useItineraryStore((state) => state.items);
+  const setInterDayCurveOffset = useItineraryStore(
+    (state) => state.setInterDayCurveOffset
+  );
 
   const pois = useGeoStore((state) => state.pois);
   const regions = useGeoStore((state) => state.regions);
@@ -688,6 +874,10 @@ export function ItineraryMapModal({
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
 
+  const [selectedEdgeKey, setSelectedEdgeKey] = useState<string | null>(null);
+  const [draggingEdgeKey, setDraggingEdgeKey] = useState<string | null>(null);
+  const [draftCurveOffsets, setDraftCurveOffsets] = useState<Record<string, number>>({});
+
   const markerRefs = useRef<Record<string, L.Marker | null>>({});
   const timelineItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const timelineDayRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -697,6 +887,9 @@ export function ItineraryMapModal({
       setSelectedDayId(null);
       setSelectedItemId(null);
       setHoveredItemId(null);
+      setSelectedEdgeKey(null);
+      setDraggingEdgeKey(null);
+      setDraftCurveOffsets({});
       setSelectedGeoRegionId(null);
       setSelectedGeoPrefectureId(null);
       setSelectedGeoCityId(null);
@@ -827,9 +1020,21 @@ export function ItineraryMapModal({
     return Array.from(map.values());
   }, [allSteps]);
 
+  const savedCurveOffsets = itinerary?.interDayCurveOffsets ?? {};
+
   const { intraDaySegments, interDaySegments } = useMemo(() => {
     const intra: RouteSegment[] = [];
     const inter: RouteSegment[] = [];
+
+    const resolveRatio = (edgeKey: string) => {
+      if (Object.prototype.hasOwnProperty.call(draftCurveOffsets, edgeKey)) {
+        return draftCurveOffsets[edgeKey];
+      }
+      if (Object.prototype.hasOwnProperty.call(savedCurveOffsets, edgeKey)) {
+        return savedCurveOffsets[edgeKey];
+      }
+      return DEFAULT_CURVE_RATIO;
+    };
 
     const nonEmptyGroups = dayGroups.filter((g) => g.steps.length > 0);
 
@@ -839,12 +1044,27 @@ export function ItineraryMapModal({
       for (let i = 0; i < group.steps.length - 1; i++) {
         const fromStep = group.steps[i];
         const toStep = group.steps[i + 1];
+        const edgeKey = `${group.day.id}:step:${fromStep.item.id}->${toStep.item.id}`;
+        const curveRatio = resolveRatio(edgeKey);
+        const isSelected =
+          selectedEdgeKey === edgeKey || draggingEdgeKey === edgeKey;
+
         intra.push({
-          id: `intra-${fromStep.item.id}-${toStep.item.id}`,
+          id: `intra-${edgeKey}`,
+          edgeKey,
           type: "intra",
           dayId: group.day.id,
-          color: group.dayColor,
-          bezier: buildQuadraticBezier(fromStep.position, toStep.position, 24),
+          baseColor: group.dayColor,
+          color: isSelected ? SELECTED_ROUTE_COLOR : group.dayColor,
+          from: fromStep.position,
+          to: toStep.position,
+          curveRatio,
+          bezier: buildQuadraticBezier(
+            fromStep.position,
+            toStep.position,
+            24,
+            curveRatio
+          ),
         });
       }
 
@@ -852,22 +1072,89 @@ export function ItineraryMapModal({
         const nextGroup = nonEmptyGroups[gIdx + 1];
         const lastStepOfDay = group.steps[group.steps.length - 1];
         const firstStepOfNextDay = nextGroup.steps[0];
+        const edgeKey = `${group.day.id}->${nextGroup.day.id}`;
+        const curveRatio = resolveRatio(edgeKey);
+        const isSelected =
+          selectedEdgeKey === edgeKey || draggingEdgeKey === edgeKey;
+
         inter.push({
-          id: `inter-${lastStepOfDay.item.id}-${firstStepOfNextDay.item.id}`,
+          id: `inter-${edgeKey}`,
+          edgeKey,
           type: "inter",
           dayId: group.day.id,
-          color: "#64748B",
+          baseColor: DEFAULT_INTER_DAY_COLOR,
+          color: isSelected ? SELECTED_ROUTE_COLOR : DEFAULT_INTER_DAY_COLOR,
+          from: lastStepOfDay.position,
+          to: firstStepOfNextDay.position,
+          curveRatio,
           bezier: buildQuadraticBezier(
             lastStepOfDay.position,
             firstStepOfNextDay.position,
-            24
+            24,
+            curveRatio
           ),
         });
       }
     }
 
     return { intraDaySegments: intra, interDaySegments: inter };
-  }, [dayGroups]);
+  }, [
+    dayGroups,
+    draftCurveOffsets,
+    savedCurveOffsets,
+    selectedEdgeKey,
+    draggingEdgeKey,
+  ]);
+
+  const editableSegments = useMemo(
+    () => [
+      ...intraDaySegments,
+      ...(showInterDayLinks ? interDaySegments : []),
+    ],
+    [intraDaySegments, interDaySegments, showInterDayLinks]
+  );
+
+  const handleStartDrag = useCallback((edgeKey: string) => {
+    setDraggingEdgeKey(edgeKey);
+  }, []);
+
+  const handleUpdateDraftCurve = useCallback((edgeKey: string, ratio: number) => {
+    setDraftCurveOffsets((prev) => ({ ...prev, [edgeKey]: ratio }));
+  }, []);
+
+  const handleCommitDrag = useCallback(
+    async (edgeKey: string, ratio: number) => {
+      setDraggingEdgeKey(null);
+      setSelectedEdgeKey(null);
+      setDraftCurveOffsets((prev) => {
+        const next = { ...prev };
+        delete next[edgeKey];
+        return next;
+      });
+      await setInterDayCurveOffset(itineraryId, edgeKey, ratio);
+    },
+    [itineraryId, setInterDayCurveOffset]
+  );
+
+  const handleResetEdgeCurve = useCallback(
+    async (edgeKey: string) => {
+      setDraggingEdgeKey(null);
+      setSelectedEdgeKey(null);
+      setDraftCurveOffsets((prev) => {
+        const next = { ...prev };
+        delete next[edgeKey];
+        return next;
+      });
+      await setInterDayCurveOffset(itineraryId, edgeKey, null);
+    },
+    [itineraryId, setInterDayCurveOffset]
+  );
+
+  const handleCancelEdgeSelection = useCallback(() => {
+    setDraggingEdgeKey(null);
+    setSelectedEdgeKey(null);
+    setDraftCurveOffsets({});
+  }, []);
 
   const handleSelectDayFilter = (dayId: string | null) => {
     setSelectedDayId(dayId);
@@ -1130,7 +1417,7 @@ export function ItineraryMapModal({
 
       {/* Corps principal */}
       <div className="relative flex-1 min-h-0 flex overflow-hidden">
-        {/* PANNEAU LATÉRAL : FRISE CHRONOLOGIQUE & FILTRES PAR JOUR */}
+        {/* PANNEAU LATÉRAL */}
         <aside
           className={cn(
             "z-[1001] flex flex-col border-r border-slate-200 bg-[#FBF7F0] transition-all duration-200 ease-out shrink-0 overflow-hidden dark:border-slate-800 dark:bg-[#121721]",
@@ -1140,7 +1427,6 @@ export function ItineraryMapModal({
               : "w-0 opacity-0 pointer-events-none border-r-0"
           )}
         >
-          {/* Barre de filtres par jour */}
           <div className="shrink-0 border-b border-slate-200/90 bg-white/90 p-3 space-y-2 dark:border-slate-800 dark:bg-[#161C28]">
             <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
               <span className="flex items-center gap-1.5">
@@ -1232,7 +1518,6 @@ export function ItineraryMapModal({
             </div>
           </div>
 
-          {/* Liste chronologique verticale des étapes */}
           <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
             {allSteps.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 px-4 text-center rounded-2xl border border-dashed border-slate-300 bg-white/70 dark:border-slate-700 dark:bg-[#18202C]/70">
@@ -1436,7 +1721,6 @@ export function ItineraryMapModal({
             data-map-ui="true"
             className="absolute top-3.5 left-3.5 right-3.5 z-[1000] flex flex-wrap items-center gap-2 pointer-events-none"
           >
-            {/* 1. Fond de carte */}
             <div
               role="group"
               aria-label={t("map.baseLayerAria")}
@@ -1485,7 +1769,6 @@ export function ItineraryMapModal({
               </button>
             </div>
 
-            {/* 2. Mode d'affichage */}
             <div
               role="group"
               aria-label={t("map.displayModeAria")}
@@ -1526,8 +1809,8 @@ export function ItineraryMapModal({
               </button>
             </div>
 
-            {/* 3. Liaisons inter-jours */}
-            <label className="pointer-events-auto inline-flex items-center gap-2
+            <label
+              className="pointer-events-auto inline-flex items-center gap-2
               bg-white/95 dark:bg-[#18202C]/95
               backdrop-blur-xs px-3 py-2 rounded-xl shadow-lg
               border border-slate-200 dark:border-slate-700
@@ -1538,7 +1821,12 @@ export function ItineraryMapModal({
               <input
                 type="checkbox"
                 checked={showInterDayLinks}
-                onChange={(e) => setShowInterDayLinks(e.target.checked)}
+                onChange={(e) => {
+                  setShowInterDayLinks(e.target.checked);
+                  if (!e.target.checked) {
+                    handleCancelEdgeSelection();
+                  }
+                }}
                 className="rounded text-[#C53D43] dark:accent-[#F07A7F] focus:ring-[#C53D43] cursor-pointer"
               />
               <Route className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
@@ -1556,6 +1844,7 @@ export function ItineraryMapModal({
             renderer={svgRenderer}
             scrollWheelZoom={true}
             zoomControl={false}
+            doubleClickZoom={false}
             style={{ backgroundColor: isNightMode ? "#121721" : "#dce8f2" }}
             className={cn(
               "w-full h-full rounded-none",
@@ -1593,6 +1882,17 @@ export function ItineraryMapModal({
               markerRefs={markerRefs}
             />
 
+            <RouteCurveController
+              selectedEdgeKey={selectedEdgeKey}
+              draggingEdgeKey={draggingEdgeKey}
+              editableSegments={editableSegments}
+              onStartDrag={handleStartDrag}
+              onUpdateDraftCurve={handleUpdateDraftCurve}
+              onCommitDrag={handleCommitDrag}
+              onResetEdgeCurve={handleResetEdgeCurve}
+              onCancelSelection={handleCancelEdgeSelection}
+            />
+
             <GeographyOverlay
               mapMode={mapMode}
               baseLayer={baseLayer}
@@ -1622,34 +1922,71 @@ export function ItineraryMapModal({
               {showInterDayLinks &&
                 interDaySegments.map((seg) => {
                   const isGhost = selectedDayId !== null;
+                  const isSelected =
+                    selectedEdgeKey === seg.edgeKey ||
+                    draggingEdgeKey === seg.edgeKey;
+
                   return (
-                    <Polyline
-                      key={seg.id}
-                      positions={seg.bezier.points}
-                      pane="itinerary-routes-pane"
-                      interactive={false}
-                      pathOptions={{
-                        color: "#64748B",
-                        weight: 2.5,
-                        dashArray: "6, 8",
-                        opacity: isGhost ? 0.16 : 0.75,
-                        lineCap: "round",
-                      }}
-                    />
+                    <React.Fragment key={seg.id}>
+                      {isSelected && (
+                        <Polyline
+                          positions={seg.bezier.points}
+                          pane="itinerary-routes-pane"
+                          interactive={false}
+                          pathOptions={{
+                            color: SELECTED_ROUTE_COLOR,
+                            weight: 10,
+                            opacity: 0.28,
+                            lineCap: "round",
+                          }}
+                        />
+                      )}
+                      <Polyline
+                        positions={seg.bezier.points}
+                        pane="itinerary-routes-pane"
+                        interactive={false}
+                        pathOptions={{
+                          color: seg.color,
+                          weight: isSelected ? 4.5 : 2.5,
+                          dashArray: isSelected ? "8, 6" : "6, 8",
+                          opacity: isGhost ? 0.16 : isSelected ? 0.95 : 0.75,
+                          lineCap: "round",
+                        }}
+                      />
+                    </React.Fragment>
                   );
                 })}
 
               {intraDaySegments.map((seg) => {
                 const isGhost =
                   selectedDayId !== null && selectedDayId !== seg.dayId;
+                const isSelected =
+                  selectedEdgeKey === seg.edgeKey ||
+                  draggingEdgeKey === seg.edgeKey;
+
                 return (
                   <React.Fragment key={seg.id}>
+                    {isSelected && (
+                      <Polyline
+                        positions={seg.bezier.points}
+                        pane="itinerary-routes-pane"
+                        interactive={false}
+                        pathOptions={{
+                          color: SELECTED_ROUTE_COLOR,
+                          weight: 11,
+                          opacity: 0.28,
+                          lineCap: "round",
+                          lineJoin: "round",
+                        }}
+                      />
+                    )}
                     <Polyline
                       positions={seg.bezier.points}
                       pane="itinerary-routes-pane"
                       interactive={false}
                       pathOptions={{
-                        color: isNightMode && baseLayer === "vector" ? "#18202C" : "#ffffff",
+                        color:
+                          isNightMode && baseLayer === "vector" ? "#18202C" : "#ffffff",
                         weight: 6.5,
                         opacity: isGhost ? 0.16 : 0.85,
                         lineCap: "round",
@@ -1662,7 +1999,7 @@ export function ItineraryMapModal({
                       interactive={false}
                       pathOptions={{
                         color: seg.color,
-                        weight: 4,
+                        weight: isSelected ? 5 : 4,
                         opacity: isGhost ? 0.16 : 0.95,
                         lineCap: "round",
                         lineJoin: "round",
@@ -1678,18 +2015,32 @@ export function ItineraryMapModal({
                 interDaySegments.map((seg) => {
                   if (!seg.bezier.showChevron) return null;
                   const isGhost = selectedDayId !== null;
+                  const isSelected =
+                    selectedEdgeKey === seg.edgeKey ||
+                    draggingEdgeKey === seg.edgeKey;
                   return (
                     <Marker
-                      key={`chevron-${seg.id}`}
+                      key={`chevron-${seg.id}-${isSelected ? "sel" : "idle"}-${seg.color}`}
                       position={seg.bezier.midpoint}
                       pane="itinerary-chevrons-pane"
                       icon={getDirectionalChevronIcon({
                         angleDeg: seg.bezier.angleDeg,
-                        color: "#64748B",
+                        color: seg.color,
                         isGhost,
+                        isSelected,
+                        isInteractive: true,
+                        edgeKey: seg.edgeKey,
                       })}
-                      interactive={false}
-                      zIndexOffset={150}
+                      interactive={!isGhost}
+                      zIndexOffset={isSelected ? 500 : 150}
+                      eventHandlers={{
+                        dblclick: (e) => {
+                          L.DomEvent.stopPropagation(e);
+                          if (!isGhost) {
+                            setSelectedEdgeKey(seg.edgeKey);
+                          }
+                        },
+                      }}
                     />
                   );
                 })}
@@ -1698,18 +2049,32 @@ export function ItineraryMapModal({
                 if (!seg.bezier.showChevron) return null;
                 const isGhost =
                   selectedDayId !== null && selectedDayId !== seg.dayId;
+                const isSelected =
+                  selectedEdgeKey === seg.edgeKey ||
+                  draggingEdgeKey === seg.edgeKey;
                 return (
                   <Marker
-                    key={`chevron-${seg.id}`}
+                    key={`chevron-${seg.id}-${isSelected ? "sel" : "idle"}-${seg.color}`}
                     position={seg.bezier.midpoint}
                     pane="itinerary-chevrons-pane"
                     icon={getDirectionalChevronIcon({
                       angleDeg: seg.bezier.angleDeg,
                       color: seg.color,
                       isGhost,
+                      isSelected,
+                      isInteractive: true,
+                      edgeKey: seg.edgeKey,
                     })}
-                    interactive={false}
-                    zIndexOffset={220}
+                    interactive={!isGhost}
+                    zIndexOffset={isSelected ? 520 : 220}
+                    eventHandlers={{
+                      dblclick: (e) => {
+                        L.DomEvent.stopPropagation(e);
+                        if (!isGhost) {
+                          setSelectedEdgeKey(seg.edgeKey);
+                        }
+                      },
+                    }}
                   />
                 );
               })}
