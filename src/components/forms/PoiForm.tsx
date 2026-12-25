@@ -12,8 +12,26 @@ import { CascadingSelect, CascadingLocationValue } from "@/components/shared/Cas
 import { CATEGORIES } from "@/components/shared/CategoryIcon";
 import { STATUSES } from "@/components/shared/StatusBadge";
 import { PRIORITIES } from "@/components/shared/PriorityBadge";
-import { Loader2, MapPin, AlertCircle, Trash2, AlertTriangle } from "lucide-react";
+import {
+  Loader2,
+  MapPin,
+  AlertCircle,
+  Trash2,
+  AlertTriangle,
+  LayoutList,
+  Braces,
+  Sparkles,
+  Check,
+  RotateCcw,
+} from "lucide-react";
 import { useTranslation } from "@/hooks/useTranslation";
+import {
+  buildAiPrompt,
+  parseJsonObject,
+  VALID_CATEGORIES,
+  VALID_PRIORITIES,
+  VALID_STATUSES,
+} from "@/lib/jsonFormHelper";
 
 export interface PoiFormProps {
   open: boolean;
@@ -22,6 +40,8 @@ export interface PoiFormProps {
   onSave?: (poiData: Omit<Poi, "id"> | Poi) => Promise<void> | void;
 }
 
+type InputMode = "form" | "json";
+
 function normalizeName(value: string): string {
   return value
     .trim()
@@ -29,6 +49,76 @@ function normalizeName(value: string): string {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
+}
+
+function buildPoiJsonTemplate(params: {
+  isEditMode: boolean;
+  poi?: Poi | null;
+  name: string;
+  category: PoiCategory;
+  description: string;
+  imageUrl: string;
+  status: PoiStatus;
+  priority: PoiPriority;
+  latitude: string;
+  longitude: string;
+  location: Partial<CascadingLocationValue>;
+}): string {
+  const {
+    isEditMode,
+    poi,
+    name,
+    category,
+    description,
+    imageUrl,
+    status,
+    priority,
+    latitude,
+    longitude,
+    location,
+  } = params;
+
+  if (!isEditMode) {
+    return JSON.stringify(
+      {
+        name: "",
+        category: "temple",
+        description: "",
+        imageUrl: "",
+        status: "to_visit",
+        priority: "medium",
+        latitude: 35.6762,
+        longitude: 139.6503,
+        regionId: "",
+        prefectureId: "",
+        cityId: "",
+        wardId: "",
+        districtId: "",
+      },
+      null,
+      2
+    );
+  }
+
+  return JSON.stringify(
+    {
+      name,
+      category,
+      description,
+      imageUrl,
+      status,
+      priority,
+      latitude: Number(latitude) || poi?.latitude || 35.6762,
+      longitude: Number(longitude) || poi?.longitude || 139.6503,
+      regionId: location.regionId || "",
+      prefectureId: location.prefectureId || "",
+      cityId: location.cityId || "",
+      wardId: location.wardId || "",
+      districtId: location.districtId || "",
+    },
+    null,
+    2
+  );
 }
 
 function PoiFormContent({
@@ -56,6 +146,9 @@ function PoiFormContent({
   const { t, getPoiName, getPoiDescription } = useTranslation();
 
   const isEditMode = Boolean(poi);
+
+  const [mode, setMode] = React.useState<InputMode>("form");
+  const [copiedPrompt, setCopiedPrompt] = React.useState(false);
 
   const [name, setName] = React.useState(poi ? getPoiName(poi) : "");
   const [category, setCategory] = React.useState<PoiCategory>(poi?.category || "temple");
@@ -113,7 +206,6 @@ function PoiFormContent({
     );
   }, [districts, hiddenDistrictIds, isEditMode, poi?.districtId]);
 
-  // En création, on laisse les champs vides afin d'afficher toutes les villes/préfectures sans blocage
   const [location, setLocation] = React.useState<Partial<CascadingLocationValue>>({
     regionId: poi?.regionId || "",
     prefectureId: poi?.prefectureId || "",
@@ -122,36 +214,88 @@ function PoiFormContent({
     districtId: poi?.districtId || "",
   });
 
+  const [jsonText, setJsonText] = React.useState<string>(() =>
+    buildPoiJsonTemplate({
+      isEditMode,
+      poi,
+      name: poi ? getPoiName(poi) : "",
+      category: poi?.category || "temple",
+      description: poi ? getPoiDescription(poi) : "",
+      imageUrl: poi?.imageUrl || "",
+      status: poi?.status || "to_visit",
+      priority: poi?.priority || "medium",
+      latitude: poi?.latitude !== undefined ? poi.latitude.toString() : "35.6762",
+      longitude: poi?.longitude !== undefined ? poi.longitude.toString() : "139.6503",
+      location: {
+        regionId: poi?.regionId || "",
+        prefectureId: poi?.prefectureId || "",
+        cityId: poi?.cityId || "",
+        wardId: poi?.wardId || "",
+        districtId: poi?.districtId || "",
+      },
+    })
+  );
+
   const [error, setError] = React.useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [isConfirmingDelete, setIsConfirmingDelete] = React.useState(false);
   const [isDeleting, setIsDeleting] = React.useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const switchToJsonMode = () => {
     setError(null);
+    setJsonText(
+      buildPoiJsonTemplate({
+        isEditMode,
+        poi,
+        name,
+        category,
+        description,
+        imageUrl,
+        status,
+        priority,
+        latitude,
+        longitude,
+        location,
+      })
+    );
+    setMode("json");
+  };
 
-    const trimmedName = name.trim();
-    if (!trimmedName) {
-      setError(t("poiForm.errorNameRequired"));
-      return;
-    }
+  const handleResetJsonTemplate = () => {
+    setError(null);
+    setJsonText(
+      buildPoiJsonTemplate({
+        isEditMode: false,
+        poi,
+        name: "",
+        category: "temple",
+        description: "",
+        imageUrl: "",
+        status: "to_visit",
+        priority: "medium",
+        latitude: "35.6762",
+        longitude: "139.6503",
+        location: {},
+      })
+    );
+  };
 
-    if (!location.regionId) {
-      setError(t("poiForm.errorRegionRequired"));
-      return;
-    }
+  const handleCopyAiPrompt = async () => {
+    const prompt = buildAiPrompt({
+      target: "poi",
+      placeNameOrHint: name.trim() || undefined,
+      geo: { regions, prefectures, cities, wards, districts },
+    });
+    await navigator.clipboard.writeText(prompt);
+    setCopiedPrompt(true);
+    setTimeout(() => setCopiedPrompt(false), 1800);
+  };
 
-    if (!location.prefectureId) {
-      setError(t("poiForm.errorPrefectureRequired"));
-      return;
-    }
-
-    // Vérification de doublon uniquement sur (place name du POI + sa préfecture)
-    const normalizedInputName = normalizeName(trimmedName);
+  const validateAndPersistPoi = async (payload: Omit<Poi, "id">) => {
+    const normalizedInputName = normalizeName(payload.name);
     const isDuplicatePoi = pois.some((existingPoi) => {
       if (isEditMode && poi && existingPoi.id === poi.id) return false;
-      if (existingPoi.prefectureId !== location.prefectureId) return false;
+      if (existingPoi.prefectureId !== payload.prefectureId) return false;
 
       const existingCanonical = normalizeName(existingPoi.name);
       const existingLocalized = normalizeName(getPoiName(existingPoi));
@@ -162,64 +306,128 @@ function PoiFormContent({
     });
 
     if (isDuplicatePoi) {
-      setError("Un point d'intérêt portant ce nom existe déjà dans cette préfecture.");
-      return;
+      throw new Error("Un point d'intérêt portant ce nom existe déjà dans cette préfecture.");
     }
 
-    const isTokyo = location.prefectureId === "pref-tokyo";
-    if (isTokyo && !location.wardId) {
-      setError(t("poiForm.errorWardRequired"));
-      return;
+    const isTokyo = payload.prefectureId === "pref-tokyo";
+    if (isTokyo && !payload.wardId) {
+      throw new Error(t("poiForm.errorWardRequired"));
+    }
+    if (!isTokyo && !payload.cityId) {
+      throw new Error(t("poiForm.errorCityRequired"));
     }
 
-    if (!isTokyo && !location.cityId) {
-      setError(t("poiForm.errorCityRequired"));
-      return;
+    if (
+      !Number.isFinite(payload.latitude) ||
+      !Number.isFinite(payload.longitude)
+    ) {
+      throw new Error(t("poiForm.errorCoordsInvalid"));
     }
 
-    const latNum = parseFloat(latitude);
-    const lngNum = parseFloat(longitude);
-    if (isNaN(latNum) || isNaN(lngNum)) {
-      setError(t("poiForm.errorCoordsInvalid"));
-      return;
+    if (
+      payload.latitude < -90 ||
+      payload.latitude > 90 ||
+      payload.longitude < -180 ||
+      payload.longitude > 180
+    ) {
+      throw new Error(t("poiForm.errorCoordsOutOfBounds"));
     }
 
-    if (latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180) {
-      setError(t("poiForm.errorCoordsOutOfBounds"));
-      return;
+    if (onSave) {
+      if (isEditMode && poi) {
+        await onSave({ ...payload, id: poi.id });
+      } else {
+        await onSave(payload);
+      }
+    } else {
+      if (isEditMode && poi) {
+        await updatePoi(poi.id, payload);
+      } else {
+        await addPoi(payload);
+      }
     }
+  };
 
-    const poiPayload: Omit<Poi, "id"> = {
-      name: trimmedName,
-      category,
-      description: description.trim(),
-      imageUrl: imageUrl.trim(),
-      status,
-      priority,
-      latitude: latNum,
-      longitude: lngNum,
-      regionId: location.regionId,
-      prefectureId: location.prefectureId,
-      cityId: isTokyo ? undefined : location.cityId || undefined,
-      wardId: isTokyo ? location.wardId || undefined : undefined,
-      districtId: isTokyo ? location.districtId || undefined : undefined,
-    };
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
 
     try {
       setIsSubmitting(true);
-      if (onSave) {
-        if (isEditMode && poi) {
-          await onSave({ ...poiPayload, id: poi.id });
-        } else {
-          await onSave(poiPayload);
-        }
-      } else {
-        if (isEditMode && poi) {
-          await updatePoi(poi.id, poiPayload);
-        } else {
-          await addPoi(poiPayload);
-        }
+
+      if (mode === "json") {
+        const obj = parseJsonObject(jsonText);
+        const trimmedName = typeof obj.name === "string" ? obj.name.trim() : "";
+        if (!trimmedName) throw new Error(t("poiForm.errorNameRequired"));
+
+        const regionId = typeof obj.regionId === "string" ? obj.regionId.trim() : "";
+        const prefectureId = typeof obj.prefectureId === "string" ? obj.prefectureId.trim() : "";
+        if (!regionId) throw new Error(t("poiForm.errorRegionRequired"));
+        if (!prefectureId) throw new Error(t("poiForm.errorPrefectureRequired"));
+
+        const catVal: PoiCategory =
+          typeof obj.category === "string" && VALID_CATEGORIES.includes(obj.category as PoiCategory)
+            ? (obj.category as PoiCategory)
+            : "temple";
+        const statusVal: PoiStatus =
+          typeof obj.status === "string" && VALID_STATUSES.includes(obj.status as PoiStatus)
+            ? (obj.status as PoiStatus)
+            : "to_visit";
+        const priorityVal: PoiPriority =
+          typeof obj.priority === "string" && VALID_PRIORITIES.includes(obj.priority as PoiPriority)
+            ? (obj.priority as PoiPriority)
+            : "medium";
+
+        const isTokyo = prefectureId === "pref-tokyo";
+        const cityId = typeof obj.cityId === "string" ? obj.cityId.trim() : "";
+        const wardId = typeof obj.wardId === "string" ? obj.wardId.trim() : "";
+        const districtId = typeof obj.districtId === "string" ? obj.districtId.trim() : "";
+
+        await validateAndPersistPoi({
+          name: trimmedName,
+          category: catVal,
+          description: typeof obj.description === "string" ? obj.description.trim() : "",
+          imageUrl: typeof obj.imageUrl === "string" ? obj.imageUrl.trim() : "",
+          status: statusVal,
+          priority: priorityVal,
+          latitude: Number(obj.latitude),
+          longitude: Number(obj.longitude),
+          regionId,
+          prefectureId,
+          cityId: isTokyo ? undefined : cityId || undefined,
+          wardId: isTokyo ? wardId || undefined : undefined,
+          districtId: isTokyo ? districtId || undefined : undefined,
+        });
+
+        onClose();
+        return;
       }
+
+      const trimmedName = name.trim();
+      if (!trimmedName) throw new Error(t("poiForm.errorNameRequired"));
+      if (!location.regionId) throw new Error(t("poiForm.errorRegionRequired"));
+      if (!location.prefectureId) throw new Error(t("poiForm.errorPrefectureRequired"));
+
+      const isTokyo = location.prefectureId === "pref-tokyo";
+      const latNum = parseFloat(latitude);
+      const lngNum = parseFloat(longitude);
+
+      await validateAndPersistPoi({
+        name: trimmedName,
+        category,
+        description: description.trim(),
+        imageUrl: imageUrl.trim(),
+        status,
+        priority,
+        latitude: latNum,
+        longitude: lngNum,
+        regionId: location.regionId,
+        prefectureId: location.prefectureId,
+        cityId: isTokyo ? undefined : location.cityId || undefined,
+        wardId: isTokyo ? location.wardId || undefined : undefined,
+        districtId: isTokyo ? location.districtId || undefined : undefined,
+      });
+
       onClose();
     } catch (err: unknown) {
       console.error("Save POI error:", err);
@@ -247,6 +455,63 @@ function PoiFormContent({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5 pb-6">
+      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+        <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-100/70 dark:bg-slate-800/60">
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              setMode("form");
+            }}
+            className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+              mode === "form"
+                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs"
+                : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+            }`}
+          >
+            <LayoutList className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={switchToJsonMode}
+            aria-label="JSON"
+            title="JSON"
+            className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+              mode === "json"
+                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs"
+                : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+            }`}
+          >
+            <Braces className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {mode === "json" && (
+            <button
+              type="button"
+              onClick={handleResetJsonTemplate}
+              className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleCopyAiPrompt}
+            aria-label="Prompt"
+            title="Prompt"
+            className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            {copiedPrompt ? (
+              <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <Sparkles className="h-4 w-4" />
+            )}
+          </button>
+        </div>
+      </div>
+
       {error && (
         <div className="flex items-center gap-2 rounded-lg bg-red-50 p-3 text-xs text-red-700 border border-red-200 dark:bg-red-950/60 dark:text-red-200 dark:border-red-800/70">
           <AlertCircle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
@@ -254,161 +519,166 @@ function PoiFormContent({
         </div>
       )}
 
-      {/* Nom */}
-      <div>
-        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-          {t("poiForm.nameLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
-        </label>
-        <Input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={t("poiForm.namePlaceholder")}
-          autoFocus
-          required
-        />
-      </div>
-
-      {/* Catégorie, Statut & Priorité */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-            {t("poiForm.categoryLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
-          </label>
-          <Select
-            value={category}
-            onChange={(e) => setCategory(e.target.value as PoiCategory)}
-          >
-            {CATEGORIES.map((cat) => (
-              <option key={cat} value={cat}>
-                {t(`categories.${cat}`)}
-              </option>
-            ))}
-          </Select>
-        </div>
-
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-            {t("poiForm.statusLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
-          </label>
-          <Select
-            value={status}
-            onChange={(e) => setStatus(e.target.value as PoiStatus)}
-          >
-            {STATUSES.map((st) => (
-              <option key={st.value} value={st.value}>
-                {t(`statuses.${st.value}`)}
-              </option>
-            ))}
-          </Select>
-        </div>
-
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-            {t("poiForm.priorityLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
-          </label>
-          <Select
-            value={priority}
-            onChange={(e) => setPriority(e.target.value as PoiPriority)}
-          >
-            {PRIORITIES.map((pr) => (
-              <option key={pr.value} value={pr.value}>
-                {t(`priorities.${pr.value}`)}
-              </option>
-            ))}
-          </Select>
-        </div>
-      </div>
-
-      {/* Localisation géographique */}
-      <div className="rounded-lg border border-slate-200 bg-slate-50/60 dark:border-slate-700/80 dark:bg-[#141A25]/80 p-4">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3 flex items-center gap-1.5">
-          <MapPin className="h-3.5 w-3.5 text-[#C53D43] dark:text-[#F07A7F]" />
-          {t("poiForm.locationHeading")}
-        </h3>
-        <CascadingSelect
-          value={location}
-          onChange={setLocation}
-          regions={visibleRegions}
-          prefectures={visiblePrefectures}
-          cities={visibleCities}
-          wards={visibleWards}
-          districts={visibleDistricts}
-        />
-      </div>
-
-      {/* Coordonnées GPS */}
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-            {t("poiForm.latitudeLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
-          </label>
-          <Input
-            type="number"
-            step="any"
-            value={latitude}
-            onChange={(e) => setLatitude(e.target.value)}
-            placeholder="35.6762"
-            required
-          />
-        </div>
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-            {t("poiForm.longitudeLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
-          </label>
-          <Input
-            type="number"
-            step="any"
-            value={longitude}
-            onChange={(e) => setLongitude(e.target.value)}
-            placeholder="139.6503"
-            required
-          />
-        </div>
-      </div>
-
-      {/* Description */}
-      <div>
-        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-          {t("poiForm.descriptionLabel")}
-        </label>
+      {mode === "json" ? (
         <Textarea
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          rows={3}
-          placeholder={t("poiForm.descriptionPlaceholder")}
+          value={jsonText}
+          onChange={(e) => setJsonText(e.target.value)}
+          rows={18}
+          spellCheck={false}
+          className="font-mono text-xs leading-relaxed"
         />
-      </div>
-
-      {/* URL de l'image */}
-      <div>
-        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-          {t("poiForm.imageUrlLabel")}
-        </label>
-        <Input
-          type="url"
-          value={imageUrl}
-          onChange={(e) => setImageUrl(e.target.value)}
-          placeholder="https://images.unsplash.com/..."
-        />
-        {imageUrl && (
-          <div className="mt-2 relative h-32 w-full rounded-lg overflow-hidden border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-800 flex items-center justify-center">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={imageUrl}
-              alt={t("poiForm.imagePreviewAlt")}
-              className="h-full w-full object-cover"
-              onError={(e) => {
-                (e.currentTarget as HTMLElement).style.display = "none";
-              }}
+      ) : (
+        <>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              {t("poiForm.nameLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
+            </label>
+            <Input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t("poiForm.namePlaceholder")}
+              autoFocus
+              required
             />
-            <div className="absolute bottom-1 right-2 bg-black/60 text-[10px] text-white px-1.5 py-0.5 rounded">
-              {t("poiForm.imagePreviewBadge")}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t("poiForm.categoryLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
+              </label>
+              <Select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as PoiCategory)}
+              >
+                {CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {t(`categories.${cat}`)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t("poiForm.statusLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
+              </label>
+              <Select
+                value={status}
+                onChange={(e) => setStatus(e.target.value as PoiStatus)}
+              >
+                {STATUSES.map((st) => (
+                  <option key={st.value} value={st.value}>
+                    {t(`statuses.${st.value}`)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t("poiForm.priorityLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
+              </label>
+              <Select
+                value={priority}
+                onChange={(e) => setPriority(e.target.value as PoiPriority)}
+              >
+                {PRIORITIES.map((pr) => (
+                  <option key={pr.value} value={pr.value}>
+                    {t(`priorities.${pr.value}`)}
+                  </option>
+                ))}
+              </Select>
             </div>
           </div>
-        )}
-      </div>
 
-      {/* Confirmation de suppression (mode édition uniquement) */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/60 dark:border-slate-700/80 dark:bg-[#141A25]/80 p-4">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3 flex items-center gap-1.5">
+              <MapPin className="h-3.5 w-3.5 text-[#C53D43] dark:text-[#F07A7F]" />
+              {t("poiForm.locationHeading")}
+            </h3>
+            <CascadingSelect
+              value={location}
+              onChange={setLocation}
+              regions={visibleRegions}
+              prefectures={visiblePrefectures}
+              cities={visibleCities}
+              wards={visibleWards}
+              districts={visibleDistricts}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t("poiForm.latitudeLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
+              </label>
+              <Input
+                type="number"
+                step="any"
+                value={latitude}
+                onChange={(e) => setLatitude(e.target.value)}
+                placeholder="35.6762"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t("poiForm.longitudeLabel")} <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
+              </label>
+              <Input
+                type="number"
+                step="any"
+                value={longitude}
+                onChange={(e) => setLongitude(e.target.value)}
+                placeholder="139.6503"
+                required
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              {t("poiForm.descriptionLabel")}
+            </label>
+            <Textarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              rows={3}
+              placeholder={t("poiForm.descriptionPlaceholder")}
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              {t("poiForm.imageUrlLabel")}
+            </label>
+            <Input
+              type="url"
+              value={imageUrl}
+              onChange={(e) => setImageUrl(e.target.value)}
+              placeholder="https://images.unsplash.com/..."
+            />
+            {imageUrl && (
+              <div className="mt-2 relative h-32 w-full rounded-lg overflow-hidden border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-800 flex items-center justify-center">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={imageUrl}
+                  alt={t("poiForm.imagePreviewAlt")}
+                  className="h-full w-full object-cover"
+                  onError={(e) => {
+                    (e.currentTarget as HTMLElement).style.display = "none";
+                  }}
+                />
+                <div className="absolute bottom-1 right-2 bg-black/60 text-[10px] text-white px-1.5 py-0.5 rounded">
+                  {t("poiForm.imagePreviewBadge")}
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
       {isEditMode && poi && isConfirmingDelete && (
         <div className="rounded-lg bg-red-50 border border-red-200 p-3.5 text-xs text-red-900 dark:bg-red-950/60 dark:border-red-800/70 dark:text-red-200 space-y-2.5 animate-in fade-in">
           <div className="flex items-start gap-2.5">
@@ -450,7 +720,6 @@ function PoiFormContent({
         </div>
       )}
 
-      {/* Boutons d'action */}
       <div
         className={`flex items-center gap-3 pt-3 border-t border-slate-200 dark:border-slate-800 ${
           isEditMode ? "justify-between" : "justify-end"

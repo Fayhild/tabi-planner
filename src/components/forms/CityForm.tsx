@@ -6,11 +6,24 @@ import { City } from "@/types";
 import { Drawer } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
-import { Loader2, AlertCircle, Trash2, AlertTriangle } from "lucide-react";
+import {
+  Loader2,
+  AlertCircle,
+  Trash2,
+  AlertTriangle,
+  LayoutList,
+  Braces,
+  Sparkles,
+  Check,
+  RotateCcw,
+} from "lucide-react";
 import { useTranslation } from "@/hooks/useTranslation";
+import { buildAiPrompt, parseJsonObject } from "@/lib/jsonFormHelper";
 
 export type EntityType = "city" | "district";
+type InputMode = "form" | "json";
 
 export interface CityFormProps {
   open: boolean;
@@ -30,6 +43,52 @@ function normalizeRomaji(value: string): string {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
+}
+
+function buildCityJsonTemplate(params: {
+  entityType: EntityType;
+  isEditMode: boolean;
+  city?: City | null;
+  prefectureId: string;
+  wardId: string;
+  name: string;
+  nameJa: string;
+  latitude: string;
+  longitude: string;
+}): string {
+  const { entityType, isEditMode, city, prefectureId, wardId, name, nameJa, latitude, longitude } =
+    params;
+
+  if (entityType === "district") {
+    return JSON.stringify(
+      {
+        name: isEditMode ? name : "",
+        nameJa: isEditMode ? nameJa : "",
+        wardId: isEditMode ? wardId : "",
+        hidden: false,
+      },
+      null,
+      2
+    );
+  }
+
+  const latVal =
+    isEditMode && latitude.trim() !== "" ? Number(latitude) : city?.latitude ?? null;
+  const lngVal =
+    isEditMode && longitude.trim() !== "" ? Number(longitude) : city?.longitude ?? null;
+
+  return JSON.stringify(
+    {
+      name: isEditMode ? name : "",
+      nameJa: isEditMode ? nameJa : "",
+      prefectureId: isEditMode ? prefectureId : "",
+      hidden: city?.hidden ?? false,
+      latitude: latVal !== null && Number.isFinite(latVal) ? latVal : null,
+      longitude: lngVal !== null && Number.isFinite(lngVal) ? lngVal : null,
+    },
+    null,
+    2
+  );
 }
 
 function CityFormContent({
@@ -83,6 +142,9 @@ function CityFormContent({
     return prefectures.find((p) => p.id === initialPrefId)?.regionId || "";
   }, [initialPrefId, prefectures]);
 
+  const [mode, setMode] = React.useState<InputMode>("form");
+  const [copiedPrompt, setCopiedPrompt] = React.useState(false);
+
   const [entityType, setEntityType] = React.useState<EntityType>(
     isEditMode ? "city" : defaultType === "district" ? "district" : "city"
   );
@@ -97,6 +159,20 @@ function CityFormContent({
   const [longitude, setLongitude] = React.useState<string>(
     city?.longitude !== undefined ? city.longitude.toString() : ""
   );
+  const [jsonText, setJsonText] = React.useState<string>(() =>
+    buildCityJsonTemplate({
+      entityType: isEditMode ? "city" : defaultType === "district" ? "district" : "city",
+      isEditMode,
+      city,
+      prefectureId: initialPrefId,
+      wardId: defaultWardId || "",
+      name: city?.name || "",
+      nameJa: city?.nameJa || "",
+      latitude: city?.latitude !== undefined ? city.latitude.toString() : "",
+      longitude: city?.longitude !== undefined ? city.longitude.toString() : "",
+    })
+  );
+
   const [error, setError] = React.useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [isConfirmingDelete, setIsConfirmingDelete] = React.useState(false);
@@ -126,6 +202,52 @@ function CityFormContent({
     return pois.filter((p) => p.cityId === city.id).length;
   }, [city, pois]);
 
+  const switchToJsonMode = () => {
+    setError(null);
+    setJsonText(
+      buildCityJsonTemplate({
+        entityType,
+        isEditMode,
+        city,
+        prefectureId,
+        wardId,
+        name,
+        nameJa,
+        latitude,
+        longitude,
+      })
+    );
+    setMode("json");
+  };
+
+  const handleResetJsonTemplate = () => {
+    setError(null);
+    setJsonText(
+      buildCityJsonTemplate({
+        entityType,
+        isEditMode: false,
+        city,
+        prefectureId: "",
+        wardId: "",
+        name: "",
+        nameJa: "",
+        latitude: "",
+        longitude: "",
+      })
+    );
+  };
+
+  const handleCopyAiPrompt = async () => {
+    const prompt = buildAiPrompt({
+      target: entityType,
+      placeNameOrHint: name.trim() || undefined,
+      geo: { regions, prefectures, cities, wards, districts },
+    });
+    await navigator.clipboard.writeText(prompt);
+    setCopiedPrompt(true);
+    setTimeout(() => setCopiedPrompt(false), 1800);
+  };
+
   const handleRegionChange = (newRegionId: string) => {
     setRegionId(newRegionId);
     if (newRegionId && prefectureId) {
@@ -146,133 +268,204 @@ function CityFormContent({
     }
   };
 
+  const submitCityOrDistrict = async (payload: {
+    type: EntityType;
+    name: string;
+    nameJa: string;
+    prefectureId?: string;
+    wardId?: string;
+    hidden?: boolean;
+    latitude?: number;
+    longitude?: number;
+    clearCoordsOnEdit?: boolean;
+  }) => {
+    const normalizedTarget = normalizeRomaji(payload.name);
+
+    if (isEditMode && city) {
+      const targetPrefId = payload.prefectureId || "";
+      if (!targetPrefId) {
+        throw new Error(t("cityForm.errorPrefectureRequired"));
+      }
+      const isDuplicateCity = cities.some(
+        (c) =>
+          c.id !== city.id &&
+          c.prefectureId === targetPrefId &&
+          normalizeRomaji(c.name) === normalizedTarget
+      );
+      if (isDuplicateCity) {
+        throw new Error("Cette ville existe déjà dans cette préfecture.");
+      }
+      await updateCity(city.id, {
+        name: payload.name,
+        nameJa: payload.nameJa,
+        prefectureId: targetPrefId,
+        ...(payload.hidden !== undefined ? { hidden: payload.hidden } : {}),
+        ...(payload.clearCoordsOnEdit
+          ? { latitude: undefined, longitude: undefined }
+          : payload.latitude !== undefined && payload.longitude !== undefined
+          ? { latitude: payload.latitude, longitude: payload.longitude }
+          : {}),
+      });
+      return;
+    }
+
+    if (payload.type === "city") {
+      const targetPrefId = payload.prefectureId || "";
+      if (!targetPrefId) {
+        throw new Error(t("cityForm.errorPrefectureRequired"));
+      }
+      const isDuplicateCity = cities.some(
+        (c) =>
+          c.prefectureId === targetPrefId &&
+          normalizeRomaji(c.name) === normalizedTarget
+      );
+      if (isDuplicateCity) {
+        throw new Error("Cette ville existe déjà dans cette préfecture.");
+      }
+      await addCity({
+        name: payload.name,
+        nameJa: payload.nameJa,
+        prefectureId: targetPrefId,
+        hidden: Boolean(payload.hidden),
+        ...(payload.latitude !== undefined && payload.longitude !== undefined
+          ? { latitude: payload.latitude, longitude: payload.longitude }
+          : {}),
+      });
+      return;
+    }
+
+    const targetWardId = payload.wardId || "";
+    if (!targetWardId) {
+      throw new Error(t("cityForm.errorWardRequired"));
+    }
+    const isDuplicateDistrict = districts.some(
+      (d) =>
+        d.wardId === targetWardId &&
+        normalizeRomaji(d.name) === normalizedTarget
+    );
+    if (isDuplicateDistrict) {
+      throw new Error("Ce quartier existe déjà dans cet arrondissement.");
+    }
+    await addDistrict({
+      name: payload.name,
+      nameJa: payload.nameJa,
+      wardId: targetWardId,
+      hidden: Boolean(payload.hidden),
+    });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
-    const trimmedName = name.trim();
-    const trimmedNameJa = nameJa.trim();
-
-    if (!trimmedName) {
-      setError(t("cityForm.errorNameRequired"));
-      return;
-    }
-
-    let parsedCoords: { latitude?: number; longitude?: number } = {};
-    if (entityType === "city") {
-      const rawLat = latitude.trim();
-      const rawLng = longitude.trim();
-      const hasLat = rawLat !== "";
-      const hasLng = rawLng !== "";
-
-      if (hasLat !== hasLng) {
-        setError(
-          "Renseignez les deux coordonnées (latitude et longitude) ou laissez-les vides."
-        );
-        return;
-      }
-
-      if (hasLat && hasLng) {
-        const latNum = Number(rawLat);
-        const lngNum = Number(rawLng);
-        if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) {
-          setError(t("poiForm.errorCoordsInvalid"));
-          return;
-        }
-        if (latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180) {
-          setError(t("poiForm.errorCoordsOutOfBounds"));
-          return;
-        }
-        parsedCoords = { latitude: latNum, longitude: lngNum };
-      } else if (isEditMode) {
-        parsedCoords = { latitude: undefined, longitude: undefined };
-      }
-    }
-
     try {
       setIsSubmitting(true);
 
-      if (isEditMode && city) {
-        if (!prefectureId) {
-          setError(t("cityForm.errorPrefectureRequired"));
-          setIsSubmitting(false);
-          return;
+      if (mode === "json") {
+        const obj = parseJsonObject(jsonText);
+        const rawName = typeof obj.name === "string" ? obj.name.trim() : "";
+        if (!rawName) {
+          throw new Error(t("cityForm.errorNameRequired"));
+        }
+        const rawNameJa = typeof obj.nameJa === "string" ? obj.nameJa.trim() : "";
+        const hiddenVal = typeof obj.hidden === "boolean" ? obj.hidden : false;
+
+        if (entityType === "district" && !isEditMode) {
+          const rawWardId = typeof obj.wardId === "string" ? obj.wardId.trim() : "";
+          await submitCityOrDistrict({
+            type: "district",
+            name: rawName,
+            nameJa: rawNameJa,
+            wardId: rawWardId,
+            hidden: hiddenVal,
+          });
+        } else {
+          const rawPrefId =
+            typeof obj.prefectureId === "string" ? obj.prefectureId.trim() : "";
+          const hasLat =
+            obj.latitude !== null && obj.latitude !== undefined && obj.latitude !== "";
+          const hasLng =
+            obj.longitude !== null && obj.longitude !== undefined && obj.longitude !== "";
+
+          if (hasLat !== hasLng) {
+            throw new Error(
+              "Renseignez les deux coordonnées (latitude et longitude) ou laissez-les vides/null."
+            );
+          }
+
+          let latNum: number | undefined;
+          let lngNum: number | undefined;
+          if (hasLat && hasLng) {
+            latNum = Number(obj.latitude);
+            lngNum = Number(obj.longitude);
+            if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) {
+              throw new Error(t("poiForm.errorCoordsInvalid"));
+            }
+            if (latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180) {
+              throw new Error(t("poiForm.errorCoordsOutOfBounds"));
+            }
+          }
+
+          await submitCityOrDistrict({
+            type: "city",
+            name: rawName,
+            nameJa: rawNameJa,
+            prefectureId: rawPrefId,
+            hidden: hiddenVal,
+            latitude: latNum,
+            longitude: lngNum,
+            clearCoordsOnEdit: isEditMode && !hasLat && !hasLng,
+          });
         }
 
-        const normalizedTarget = normalizeRomaji(trimmedName);
-        const isDuplicateCity = cities.some(
-          (c) =>
-            c.id !== city.id &&
-            c.prefectureId === prefectureId &&
-            normalizeRomaji(c.name) === normalizedTarget
-        );
-
-        if (isDuplicateCity) {
-          setError("Cette ville existe déjà dans cette préfecture.");
-          setIsSubmitting(false);
-          return;
-        }
-
-        await updateCity(city.id, {
-          name: trimmedName,
-          nameJa: trimmedNameJa,
-          prefectureId,
-          ...parsedCoords,
-        });
-      } else if (entityType === "city") {
-        if (!prefectureId) {
-          setError(t("cityForm.errorPrefectureRequired"));
-          setIsSubmitting(false);
-          return;
-        }
-
-        const normalizedTarget = normalizeRomaji(trimmedName);
-        const isDuplicateCity = cities.some(
-          (c) =>
-            c.prefectureId === prefectureId &&
-            normalizeRomaji(c.name) === normalizedTarget
-        );
-
-        if (isDuplicateCity) {
-          setError("Cette ville existe déjà dans cette préfecture.");
-          setIsSubmitting(false);
-          return;
-        }
-
-        await addCity({
-          name: trimmedName,
-          nameJa: trimmedNameJa,
-          prefectureId,
-          hidden: false,
-          ...parsedCoords,
-        });
-      } else if (entityType === "district") {
-        if (!wardId) {
-          setError(t("cityForm.errorWardRequired"));
-          setIsSubmitting(false);
-          return;
-        }
-
-        const normalizedTarget = normalizeRomaji(trimmedName);
-        const isDuplicateDistrict = districts.some(
-          (d) =>
-            d.wardId === wardId &&
-            normalizeRomaji(d.name) === normalizedTarget
-        );
-
-        if (isDuplicateDistrict) {
-          setError("Ce quartier existe déjà dans cet arrondissement.");
-          setIsSubmitting(false);
-          return;
-        }
-
-        await addDistrict({
-          name: trimmedName,
-          nameJa: trimmedNameJa,
-          wardId,
-          hidden: false,
-        });
+        onClose();
+        return;
       }
+
+      const trimmedName = name.trim();
+      const trimmedNameJa = nameJa.trim();
+      if (!trimmedName) {
+        throw new Error(t("cityForm.errorNameRequired"));
+      }
+
+      let parsedCoords: { latitude?: number; longitude?: number; clear?: boolean } = {};
+      if (entityType === "city") {
+        const rawLat = latitude.trim();
+        const rawLng = longitude.trim();
+        const hasLat = rawLat !== "";
+        const hasLng = rawLng !== "";
+
+        if (hasLat !== hasLng) {
+          throw new Error(
+            "Renseignez les deux coordonnées (latitude et longitude) ou laissez-les vides."
+          );
+        }
+
+        if (hasLat && hasLng) {
+          const latNum = Number(rawLat);
+          const lngNum = Number(rawLng);
+          if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) {
+            throw new Error(t("poiForm.errorCoordsInvalid"));
+          }
+          if (latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180) {
+            throw new Error(t("poiForm.errorCoordsOutOfBounds"));
+          }
+          parsedCoords = { latitude: latNum, longitude: lngNum };
+        } else if (isEditMode) {
+          parsedCoords = { clear: true };
+        }
+      }
+
+      await submitCityOrDistrict({
+        type: entityType,
+        name: trimmedName,
+        nameJa: trimmedNameJa,
+        prefectureId,
+        wardId,
+        latitude: parsedCoords.latitude,
+        longitude: parsedCoords.longitude,
+        clearCoordsOnEdit: parsedCoords.clear,
+      });
 
       onClose();
     } catch (err: unknown) {
@@ -301,6 +494,63 @@ function CityFormContent({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5 pb-6">
+      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+        <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-100/70 dark:bg-slate-800/60">
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              setMode("form");
+            }}
+            className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+              mode === "form"
+                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs"
+                : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+            }`}
+          >
+            <LayoutList className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={switchToJsonMode}
+            className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+              mode === "json"
+                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs"
+                : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+            }`}
+          >
+            <Braces className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {mode === "json" && (
+            <button
+              type="button"
+              onClick={handleResetJsonTemplate}
+              aria-label="Réinitialiser JSON"
+              title="Réinitialiser JSON"
+              className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleCopyAiPrompt}
+            aria-label="Prompt"
+            title="Prompt"
+            className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            {copiedPrompt ? (
+              <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <Sparkles className="h-4 w-4" />
+            )}
+          </button>
+        </div>
+      </div>
+
       {error && (
         <div className="flex items-center gap-2 rounded-lg bg-red-50 p-3 text-xs text-red-700 border border-red-200 dark:bg-red-950/60 dark:text-red-200 dark:border-red-800/70">
           <AlertCircle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
@@ -308,159 +558,165 @@ function CityFormContent({
         </div>
       )}
 
-      {/* Type select (création uniquement : Ville ou Quartier de Tokyo) */}
-      {!isEditMode ? (
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-            {t("cityForm.entityTypeLabel")}{" "}
-            <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
-          </label>
-          <Select
-            value={entityType}
-            onChange={(e) => setEntityType(e.target.value as EntityType)}
-          >
-            <option value="city">{t("cityForm.typeCityOption")}</option>
-            <option value="district">{t("cityForm.typeDistrictOption")}</option>
-          </Select>
-        </div>
+      {mode === "json" ? (
+        <Textarea
+          value={jsonText}
+          onChange={(e) => setJsonText(e.target.value)}
+          rows={15}
+          spellCheck={false}
+          className="font-mono text-xs leading-relaxed"
+        />
       ) : (
-        <div className="rounded-md bg-blue-50 border border-blue-200 p-2.5 text-xs text-blue-800 dark:bg-blue-500/15 dark:border-blue-500/30 dark:text-blue-200">
-          <p className="font-semibold">{t("cityForm.editBannerTitle")}</p>
-          <p className="text-[11px] text-blue-700 dark:text-blue-300 mt-0.5">
-            {t("cityForm.editBannerDesc")}
-          </p>
-        </div>
-      )}
+        <>
+          {!isEditMode ? (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t("cityForm.entityTypeLabel")}{" "}
+                <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
+              </label>
+              <Select
+                value={entityType}
+                onChange={(e) => setEntityType(e.target.value as EntityType)}
+              >
+                <option value="city">{t("cityForm.typeCityOption")}</option>
+                <option value="district">{t("cityForm.typeDistrictOption")}</option>
+              </Select>
+            </div>
+          ) : (
+            <div className="rounded-md bg-blue-50 border border-blue-200 p-2.5 text-xs text-blue-800 dark:bg-blue-500/15 dark:border-blue-500/30 dark:text-blue-200">
+              <p className="font-semibold">{t("cityForm.editBannerTitle")}</p>
+              <p className="text-[11px] text-blue-700 dark:text-blue-300 mt-0.5">
+                {t("cityForm.editBannerDesc")}
+              </p>
+            </div>
+          )}
 
-      {/* Sélecteurs Région & Préfecture homogènes avec PoiForm */}
-      {entityType === "city" && (
-        <div className="space-y-3">
+          {entityType === "city" && (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  {t("geoSelect.region")}
+                </label>
+                <Select
+                  value={regionId}
+                  onChange={(e) => handleRegionChange(e.target.value)}
+                >
+                  <option value="">{t("geoSelect.selectRegion")}</option>
+                  {visibleRegions.map((reg) => (
+                    <option key={reg.id} value={reg.id}>
+                      {formatGeoOption(reg)}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  {t("cityForm.prefectureLabel")}{" "}
+                  <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
+                </label>
+                <Select
+                  value={prefectureId}
+                  onChange={(e) => handlePrefectureChange(e.target.value)}
+                >
+                  <option value="">{t("geoSelect.selectPrefecture")}</option>
+                  {cityPrefectures.map((pref) => (
+                    <option key={pref.id} value={pref.id}>
+                      {formatGeoOption(pref)}
+                    </option>
+                  ))}
+                </Select>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  {t("cityForm.tokyoPrefNote")}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {t("poiForm.latitudeLabel")}{" "}
+                    <span className="text-slate-400 dark:text-slate-500 font-normal whitespace-nowrap">
+                      ({t("common.optional")})
+                    </span>
+                  </label>
+                  <Input
+                    type="number"
+                    step="any"
+                    value={latitude}
+                    onChange={(e) => setLatitude(e.target.value)}
+                    placeholder="35.0116"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {t("poiForm.longitudeLabel")}{" "}
+                    <span className="text-slate-400 dark:text-slate-500 font-normal whitespace-nowrap">
+                      ({t("common.optional")})
+                    </span>
+                  </label>
+                  <Input
+                    type="number"
+                    step="any"
+                    value={longitude}
+                    onChange={(e) => setLongitude(e.target.value)}
+                    placeholder="135.7681"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {entityType === "district" && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t("cityForm.wardLabel")}{" "}
+                <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
+              </label>
+              <Select value={wardId} onChange={(e) => setWardId(e.target.value)}>
+                <option value="">{t("geoSelect.selectWard")}</option>
+                {visibleWards.map((ward) => (
+                  <option key={ward.id} value={ward.id}>
+                    {formatGeoOption(ward)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              {t("geoSelect.region")}
-            </label>
-            <Select
-              value={regionId}
-              onChange={(e) => handleRegionChange(e.target.value)}
-            >
-              <option value="">{t("geoSelect.selectRegion")}</option>
-              {visibleRegions.map((reg) => (
-                <option key={reg.id} value={reg.id}>
-                  {formatGeoOption(reg)}
-                </option>
-              ))}
-            </Select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              {t("cityForm.prefectureLabel")}{" "}
+              {t("cityForm.nameLabel")}{" "}
               <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
             </label>
-            <Select
-              value={prefectureId}
-              onChange={(e) => handlePrefectureChange(e.target.value)}
-            >
-              <option value="">{t("geoSelect.selectPrefecture")}</option>
-              {cityPrefectures.map((pref) => (
-                <option key={pref.id} value={pref.id}>
-                  {formatGeoOption(pref)}
-                </option>
-              ))}
-            </Select>
-            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              {t("cityForm.tokyoPrefNote")}
-            </p>
+            <Input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={
+                entityType === "city"
+                  ? t("cityForm.namePlaceholderCity")
+                  : t("cityForm.namePlaceholderDistrict")
+              }
+              autoFocus
+              required
+            />
           </div>
 
-          {/* Coordonnées GPS optionnelles de la ville */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                {t("poiForm.latitudeLabel")}{" "}
-                <span className="text-slate-400 dark:text-slate-500 font-normal whitespace-nowrap">
-                  ({t("common.optional")})
-                </span>
-              </label>
-              <Input
-                type="number"
-                step="any"
-                value={latitude}
-                onChange={(e) => setLatitude(e.target.value)}
-                placeholder="35.0116"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                {t("poiForm.longitudeLabel")}{" "}
-                <span className="text-slate-400 dark:text-slate-500 font-normal whitespace-nowrap">
-                  ({t("common.optional")})
-                </span>
-              </label>
-              <Input
-                type="number"
-                step="any"
-                value={longitude}
-                onChange={(e) => setLongitude(e.target.value)}
-                placeholder="135.7681"
-              />
-            </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              {t("cityForm.nameJaLabel")}{" "}
+              <span className="text-slate-400 dark:text-slate-500 font-normal">
+                ({t("common.optional")})
+              </span>
+            </label>
+            <Input
+              value={nameJa}
+              onChange={(e) => setNameJa(e.target.value)}
+              placeholder={t("cityForm.nameJaPlaceholder")}
+            />
           </div>
-        </div>
+        </>
       )}
 
-      {entityType === "district" && (
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-            {t("cityForm.wardLabel")}{" "}
-            <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
-          </label>
-          <Select value={wardId} onChange={(e) => setWardId(e.target.value)}>
-            <option value="">{t("geoSelect.selectWard")}</option>
-            {visibleWards.map((ward) => (
-              <option key={ward.id} value={ward.id}>
-                {formatGeoOption(ward)}
-              </option>
-            ))}
-          </Select>
-        </div>
-      )}
-
-      {/* Name (Romaji) */}
-      <div>
-        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-          {t("cityForm.nameLabel")}{" "}
-          <span className="text-[#C53D43] dark:text-[#F07A7F]">*</span>
-        </label>
-        <Input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={
-            entityType === "city"
-              ? t("cityForm.namePlaceholderCity")
-              : t("cityForm.namePlaceholderDistrict")
-          }
-          autoFocus
-          required
-        />
-      </div>
-
-      {/* Japanese Name */}
-      <div>
-        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-          {t("cityForm.nameJaLabel")}{" "}
-          <span className="text-slate-400 dark:text-slate-500 font-normal">
-            ({t("common.optional")})
-          </span>
-        </label>
-        <Input
-          value={nameJa}
-          onChange={(e) => setNameJa(e.target.value)}
-          placeholder={t("cityForm.nameJaPlaceholder")}
-        />
-      </div>
-
-      {/* Confirmation de suppression (mode édition uniquement) */}
       {isEditMode && city && isConfirmingDelete && (
         <div className="rounded-lg bg-red-50 border border-red-200 p-3.5 text-xs text-red-900 dark:bg-red-950/60 dark:border-red-800/70 dark:text-red-200 space-y-2.5 animate-in fade-in">
           <div className="flex items-start gap-2.5">
@@ -506,7 +762,6 @@ function CityFormContent({
         </div>
       )}
 
-      {/* Buttons */}
       <div
         className={`flex items-center gap-3 pt-3 border-t border-slate-200 dark:border-slate-800 ${
           isEditMode ? "justify-between" : "justify-end"
