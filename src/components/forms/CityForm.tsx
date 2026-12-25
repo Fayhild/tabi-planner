@@ -20,7 +20,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { useTranslation } from "@/hooks/useTranslation";
-import { buildAiPrompt, parseJsonObject } from "@/lib/jsonFormHelper";
+import { buildAiPrompt, extractJsonObjects } from "@/lib/jsonFormHelper";
 
 export type EntityType = "city" | "district";
 type InputMode = "form" | "json";
@@ -65,7 +65,6 @@ function buildCityJsonTemplate(params: {
         name: isEditMode ? name : "",
         nameJa: isEditMode ? nameJa : "",
         wardId: isEditMode ? wardId : "",
-        hidden: false,
       },
       null,
       2
@@ -82,7 +81,6 @@ function buildCityJsonTemplate(params: {
       name: isEditMode ? name : "",
       nameJa: isEditMode ? nameJa : "",
       prefectureId: isEditMode ? prefectureId : "",
-      hidden: city?.hidden ?? false,
       latitude: latVal !== null && Number.isFinite(latVal) ? latVal : null,
       longitude: lngVal !== null && Number.isFinite(lngVal) ? lngVal : null,
     },
@@ -202,6 +200,38 @@ function CityFormContent({
     return pois.filter((p) => p.cityId === city.id).length;
   }, [city, pois]);
 
+  const switchToFormMode = () => {
+    setError(null);
+    try {
+      const [obj] = extractJsonObjects(jsonText);
+      if (typeof obj.name === "string") setName(obj.name);
+      if (typeof obj.nameJa === "string") setNameJa(obj.nameJa);
+
+      if (entityType === "district" && !isEditMode) {
+        if (typeof obj.wardId === "string") setWardId(obj.wardId);
+      } else {
+        if (typeof obj.prefectureId === "string") {
+          setPrefectureId(obj.prefectureId);
+          const prefObj = prefectures.find((p) => p.id === obj.prefectureId);
+          if (prefObj) setRegionId(prefObj.regionId);
+        }
+        if (obj.latitude !== undefined && obj.latitude !== null && obj.latitude !== "") {
+          setLatitude(String(obj.latitude));
+        }
+        if (obj.longitude !== undefined && obj.longitude !== null && obj.longitude !== "") {
+          setLongitude(String(obj.longitude));
+        }
+      }
+      setMode("form");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `JSON invalide, impossible de basculer vers le formulaire : ${err.message}`
+          : "JSON invalide."
+      );
+    }
+  };
+
   const switchToJsonMode = () => {
     setError(null);
     setJsonText(
@@ -269,12 +299,12 @@ function CityFormContent({
   };
 
   const submitCityOrDistrict = async (payload: {
+    id?: string;
     type: EntityType;
     name: string;
     nameJa: string;
     prefectureId?: string;
     wardId?: string;
-    hidden?: boolean;
     latitude?: number;
     longitude?: number;
     clearCoordsOnEdit?: boolean;
@@ -299,7 +329,6 @@ function CityFormContent({
         name: payload.name,
         nameJa: payload.nameJa,
         prefectureId: targetPrefId,
-        ...(payload.hidden !== undefined ? { hidden: payload.hidden } : {}),
         ...(payload.clearCoordsOnEdit
           ? { latitude: undefined, longitude: undefined }
           : payload.latitude !== undefined && payload.longitude !== undefined
@@ -323,10 +352,11 @@ function CityFormContent({
         throw new Error("Cette ville existe déjà dans cette préfecture.");
       }
       await addCity({
+        ...(payload.id ? { id: payload.id } : {}),
         name: payload.name,
         nameJa: payload.nameJa,
         prefectureId: targetPrefId,
-        hidden: Boolean(payload.hidden),
+        hidden: false,
         ...(payload.latitude !== undefined && payload.longitude !== undefined
           ? { latitude: payload.latitude, longitude: payload.longitude }
           : {}),
@@ -350,7 +380,7 @@ function CityFormContent({
       name: payload.name,
       nameJa: payload.nameJa,
       wardId: targetWardId,
-      hidden: Boolean(payload.hidden),
+      hidden: false,
     });
   };
 
@@ -362,13 +392,13 @@ function CityFormContent({
       setIsSubmitting(true);
 
       if (mode === "json") {
-        const obj = parseJsonObject(jsonText);
+        const [obj] = extractJsonObjects(jsonText);
+        const rawId = typeof obj.id === "string" ? obj.id.trim() : undefined;
         const rawName = typeof obj.name === "string" ? obj.name.trim() : "";
         if (!rawName) {
           throw new Error(t("cityForm.errorNameRequired"));
         }
         const rawNameJa = typeof obj.nameJa === "string" ? obj.nameJa.trim() : "";
-        const hiddenVal = typeof obj.hidden === "boolean" ? obj.hidden : false;
 
         if (entityType === "district" && !isEditMode) {
           const rawWardId = typeof obj.wardId === "string" ? obj.wardId.trim() : "";
@@ -377,7 +407,6 @@ function CityFormContent({
             name: rawName,
             nameJa: rawNameJa,
             wardId: rawWardId,
-            hidden: hiddenVal,
           });
         } else {
           const rawPrefId =
@@ -407,11 +436,11 @@ function CityFormContent({
           }
 
           await submitCityOrDistrict({
+            id: rawId,
             type: "city",
             name: rawName,
             nameJa: rawNameJa,
             prefectureId: rawPrefId,
-            hidden: hiddenVal,
             latitude: latNum,
             longitude: lngNum,
             clearCoordsOnEdit: isEditMode && !hasLat && !hasLng,
@@ -498,10 +527,7 @@ function CityFormContent({
         <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-100/70 dark:bg-slate-800/60">
           <button
             type="button"
-            onClick={() => {
-              setError(null);
-              setMode("form");
-            }}
+            onClick={switchToFormMode}
             className={`p-1.5 rounded-md transition-colors cursor-pointer ${
               mode === "form"
                 ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs"

@@ -27,7 +27,7 @@ import {
 import { useTranslation } from "@/hooks/useTranslation";
 import {
   buildAiPrompt,
-  parseJsonObject,
+  extractJsonObjects,
   VALID_CATEGORIES,
   VALID_PRIORITIES,
   VALID_STATUSES,
@@ -141,6 +141,7 @@ function PoiFormContent({
     addPoi,
     updatePoi,
     deletePoi,
+    addCity,
     getEffectiveHiddenSets,
   } = useGeoStore();
   const { t, getPoiName, getPoiDescription } = useTranslation();
@@ -240,6 +241,54 @@ function PoiFormContent({
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [isConfirmingDelete, setIsConfirmingDelete] = React.useState(false);
   const [isDeleting, setIsDeleting] = React.useState(false);
+
+  const switchToFormMode = () => {
+    setError(null);
+    try {
+      const [obj] = extractJsonObjects(jsonText);
+      if (typeof obj.name === "string") setName(obj.name);
+      if (typeof obj.category === "string" && VALID_CATEGORIES.includes(obj.category as PoiCategory)) {
+        setCategory(obj.category as PoiCategory);
+      }
+      if (typeof obj.description === "string") setDescription(obj.description);
+      if (typeof obj.imageUrl === "string") setImageUrl(obj.imageUrl);
+      if (typeof obj.status === "string" && VALID_STATUSES.includes(obj.status as PoiStatus)) {
+        setStatus(obj.status as PoiStatus);
+      }
+      if (typeof obj.priority === "string" && VALID_PRIORITIES.includes(obj.priority as PoiPriority)) {
+        setPriority(obj.priority as PoiPriority);
+      }
+      if (obj.latitude !== undefined && obj.latitude !== null && obj.latitude !== "") {
+        setLatitude(String(obj.latitude));
+      }
+      if (obj.longitude !== undefined && obj.longitude !== null && obj.longitude !== "") {
+        setLongitude(String(obj.longitude));
+      }
+
+      const nextPrefId = typeof obj.prefectureId === "string" ? obj.prefectureId : "";
+      const prefObj = prefectures.find((p) => p.id === nextPrefId);
+      const nextRegionId =
+        typeof obj.regionId === "string" && obj.regionId
+          ? obj.regionId
+          : prefObj?.regionId || "";
+
+      setLocation({
+        regionId: nextRegionId,
+        prefectureId: nextPrefId,
+        cityId: typeof obj.cityId === "string" ? obj.cityId : "",
+        wardId: typeof obj.wardId === "string" ? obj.wardId : "",
+        districtId: typeof obj.districtId === "string" ? obj.districtId : "",
+      });
+
+      setMode("form");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `JSON invalide, impossible de basculer vers le formulaire : ${err.message}`
+          : "JSON invalide."
+      );
+    }
+  };
 
   const switchToJsonMode = () => {
     setError(null);
@@ -356,14 +405,27 @@ function PoiFormContent({
       setIsSubmitting(true);
 
       if (mode === "json") {
-        const obj = parseJsonObject(jsonText);
+        const objects = extractJsonObjects(jsonText);
+        const obj = objects[0];
+        const extraCityObj = objects.find(
+          (item) =>
+            item !== obj &&
+            typeof item.prefectureId === "string" &&
+            !("category" in item)
+        );
+
         const trimmedName = typeof obj.name === "string" ? obj.name.trim() : "";
         if (!trimmedName) throw new Error(t("poiForm.errorNameRequired"));
 
-        const regionId = typeof obj.regionId === "string" ? obj.regionId.trim() : "";
         const prefectureId = typeof obj.prefectureId === "string" ? obj.prefectureId.trim() : "";
-        if (!regionId) throw new Error(t("poiForm.errorRegionRequired"));
         if (!prefectureId) throw new Error(t("poiForm.errorPrefectureRequired"));
+
+        const prefObj = prefectures.find((p) => p.id === prefectureId);
+        const regionId =
+          typeof obj.regionId === "string" && obj.regionId.trim()
+            ? obj.regionId.trim()
+            : prefObj?.regionId || "";
+        if (!regionId) throw new Error(t("poiForm.errorRegionRequired"));
 
         const catVal: PoiCategory =
           typeof obj.category === "string" && VALID_CATEGORIES.includes(obj.category as PoiCategory)
@@ -379,9 +441,56 @@ function PoiFormContent({
             : "medium";
 
         const isTokyo = prefectureId === "pref-tokyo";
-        const cityId = typeof obj.cityId === "string" ? obj.cityId.trim() : "";
+        let cityId = typeof obj.cityId === "string" ? obj.cityId.trim() : "";
         const wardId = typeof obj.wardId === "string" ? obj.wardId.trim() : "";
         const districtId = typeof obj.districtId === "string" ? obj.districtId.trim() : "";
+
+        if (!isTokyo && extraCityObj) {
+          const cityName = typeof extraCityObj.name === "string" ? extraCityObj.name.trim() : "";
+          const cityPrefId =
+            typeof extraCityObj.prefectureId === "string"
+              ? extraCityObj.prefectureId.trim()
+              : prefectureId;
+          const extraCityId =
+            typeof extraCityObj.id === "string" ? extraCityObj.id.trim() : undefined;
+
+          if (cityName && cityPrefId) {
+            const existingCityById = extraCityId
+              ? cities.find((c) => c.id === extraCityId)
+              : undefined;
+            const existingCityByName = cities.find(
+              (c) =>
+                c.prefectureId === cityPrefId &&
+                normalizeName(c.name) === normalizeName(cityName)
+            );
+            const existingCity = existingCityById || existingCityByName;
+
+            if (existingCity) {
+              cityId = existingCity.id;
+            } else {
+              const cityLat =
+                typeof extraCityObj.latitude === "number" && Number.isFinite(extraCityObj.latitude)
+                  ? extraCityObj.latitude
+                  : undefined;
+              const cityLng =
+                typeof extraCityObj.longitude === "number" && Number.isFinite(extraCityObj.longitude)
+                  ? extraCityObj.longitude
+                  : undefined;
+
+              const createdCityId = await addCity({
+                ...(extraCityId ? { id: extraCityId } : {}),
+                name: cityName,
+                nameJa: typeof extraCityObj.nameJa === "string" ? extraCityObj.nameJa.trim() : "",
+                prefectureId: cityPrefId,
+                hidden: false,
+                ...(cityLat !== undefined && cityLng !== undefined
+                  ? { latitude: cityLat, longitude: cityLng }
+                  : {}),
+              });
+              cityId = createdCityId;
+            }
+          }
+        }
 
         await validateAndPersistPoi({
           name: trimmedName,
@@ -459,10 +568,7 @@ function PoiFormContent({
         <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-100/70 dark:bg-slate-800/60">
           <button
             type="button"
-            onClick={() => {
-              setError(null);
-              setMode("form");
-            }}
+            onClick={switchToFormMode}
             className={`p-1.5 rounded-md transition-colors cursor-pointer ${
               mode === "form"
                 ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs"

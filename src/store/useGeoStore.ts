@@ -16,6 +16,9 @@ import {
   ExportData,
 } from '@/types';
 
+const UUID_V4_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 function generateUUID(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -96,7 +99,7 @@ export interface GeoState {
   addPoi: (poi: Omit<Poi, 'id'>) => Promise<string>;
   updatePoi: (id: string, data: Partial<Poi>) => Promise<void>;
   deletePoi: (id: string) => Promise<void>;
-  addCity: (city: Omit<City, 'id'>) => Promise<string>;
+  addCity: (city: Omit<City, 'id'> & { id?: string }) => Promise<string>;
   updateCity: (id: string, data: Partial<City>) => Promise<void>;
   deleteCity: (id: string) => Promise<void>;
   addWard: (ward: Omit<Ward, 'id'>) => Promise<string>;
@@ -367,9 +370,19 @@ export const useGeoStore = create<GeoState>((set, get) => ({
     }));
   },
 
-  addCity: async (cityData: Omit<City, 'id'>) => {
-    const id = generateUUID();
-    const newCity: City = { ...cityData, id };
+  addCity: async (cityData: Omit<City, 'id'> & { id?: string }) => {
+    const candidateId = cityData.id?.trim();
+    const isValidCandidate = Boolean(candidateId && UUID_V4_REGEX.test(candidateId));
+    const existsInStore = isValidCandidate && get().cities.some((c) => c.id === candidateId);
+    const existsInDb = isValidCandidate && Boolean(await db.cities.get(candidateId!));
+
+    const id =
+      isValidCandidate && !existsInStore && !existsInDb
+        ? candidateId!
+        : generateUUID();
+
+    const { id: _ignored, ...rest } = cityData;
+    const newCity: City = { ...rest, id };
     await db.cities.add(newCity);
     set((state) => ({ cities: [...state.cities, newCity] }));
     return id;
@@ -445,7 +458,6 @@ export const useGeoStore = create<GeoState>((set, get) => ({
         db.itineraryItems.toArray(),
       ]);
 
-    // Ensure all POIs have priority in export
     const normalizedPois = pois.map((p) => ({
       ...p,
       priority: p.priority || 'medium',
@@ -476,7 +488,6 @@ export const useGeoStore = create<GeoState>((set, get) => ({
       throw new Error('Données JSON invalides : format non reconnu');
     }
 
-    // Default priority for imported POIs if missing
     const importedPois: Poi[] = (data.pois || []).map((p) => ({
       ...p,
       priority: p.priority && ['low', 'medium', 'high'].includes(p.priority) ? p.priority : 'medium',
@@ -537,25 +548,11 @@ export const useGeoStore = create<GeoState>((set, get) => ({
     const query = searchQuery.trim().toLowerCase();
 
     return pois.filter((poi) => {
-      // 1. Cascading hidden check
       if (hiddenPoiIds.has(poi.id)) return false;
+      if (categoryFilter !== 'all' && poi.category !== categoryFilter) return false;
+      if (statusFilter !== 'all' && poi.status !== statusFilter) return false;
+      if (priorityFilter !== 'all' && (poi.priority || 'medium') !== priorityFilter) return false;
 
-      // 2. Category filter
-      if (categoryFilter !== 'all' && poi.category !== categoryFilter) {
-        return false;
-      }
-
-      // 3. Status filter
-      if (statusFilter !== 'all' && poi.status !== statusFilter) {
-        return false;
-      }
-
-      // 4. Priority filter
-      if (priorityFilter !== 'all' && (poi.priority || 'medium') !== priorityFilter) {
-        return false;
-      }
-
-      // 5. Search query
       if (query) {
         const locale = useLocaleStore.getState().locale;
         const localizedName = getLocalizedPoiName(poi, locale).toLowerCase();
